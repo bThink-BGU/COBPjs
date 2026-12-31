@@ -49,6 +49,33 @@ public final class ContextJsProxy {
         engine.defineEffect(eventName, sqlOrNull);
     }
 
+    public void defineCbt(String name, String queryName, boolean endWithContext) {
+        checkDefining("ctx.bthread");
+        engine.defineCbt(name, queryName, endWithContext);
+    }
+
+    /** Whether the result a seed stands for is in the context. */
+    public boolean isActive(Object seed) {
+        if (!(seed instanceof SeedRow)) {
+            throw new BPjsRuntimeException("ctx.isActive: the argument must be the seed of a live copy, not "
+                    + seed);
+        }
+        return ((SeedRow) seed).isIn(engine);
+    }
+
+    /** A row with the current values of a seed, which keeps them. */
+    public Object freeze(Object seedOrRow) {
+        if (seedOrRow instanceof ValueRow) {
+            return seedOrRow;
+        }
+        if (!(seedOrRow instanceof SeedRow)) {
+            throw new BPjsRuntimeException("ctx.freeze: the argument must be a seed or a row, not " + seedOrRow);
+        }
+        SeedRow seed = (SeedRow) seedOrRow;
+        Object[] values = seed.values(engine);
+        return jsRow(currentScope(), seed.columns(engine).toArray(String[]::new), values);
+    }
+
     public Object runQuery(String nameOrSql, Object jsParamsOrNull) {
         if (jsParamsOrNull != null && engine.isQuery(nameOrSql)) {
             throw new BPjsRuntimeException("ctx.runQuery: named queries take no parameters, but some were given"
@@ -104,17 +131,21 @@ public final class ContextJsProxy {
 
     /** A JS array of rows. */
     private static Object jsRows(List<String> columns, List<Object[]> values) {
-        Context cx = Context.getCurrentContext();
-        Scriptable scope = ScriptableObject.getTopLevelScope(ScriptRuntime.getTopCallScope(cx));
-        Scriptable prototype = ScriptableObject.getObjectPrototype(scope);
+        Scriptable scope = currentScope();
         String[] names = columns.toArray(String[]::new);
-        Object[] rows = values.stream().map(row -> {
-            ValueRow jsRow = new ValueRow(names, row);
-            jsRow.setParentScope(scope);
-            jsRow.setPrototype(prototype);
-            return jsRow;
-        }).toArray();
-        return cx.newArray(scope, rows);
+        Object[] rows = values.stream().map(row -> jsRow(scope, names, row)).toArray();
+        return Context.getCurrentContext().newArray(scope, rows);
+    }
+
+    private static Scriptable currentScope() {
+        return ScriptableObject.getTopLevelScope(ScriptRuntime.getTopCallScope(Context.getCurrentContext()));
+    }
+
+    private static ValueRow jsRow(Scriptable scope, String[] columns, Object[] values) {
+        ValueRow row = new ValueRow(columns, values);
+        row.setParentScope(scope);
+        row.setPrototype(ScriptableObject.getObjectPrototype(scope));
+        return row;
     }
 
     /**

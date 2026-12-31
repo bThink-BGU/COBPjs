@@ -8,9 +8,18 @@
  */
 let __cobp_effect__
 
+/**
+ * Starts a live copy of a contextual b-thread.
+ * @param {string} liveCopyName
+ * @param {string} cbtName
+ * @param seed the result the live copy is for
+ */
+let __cobp_spawn__
+
 /** The context: an SQL database that b-threads read and effects change. */
 const ctx = (function () {
     const effectFunctions = Object.create(null)
+    const cbtFunctions = Object.create(null)
 
     function isString(value) {
         return typeof value === 'string' || value instanceof String
@@ -42,6 +51,14 @@ const ctx = (function () {
                 return db.exec(string('db.exec', sql), params('db.exec', p))
             }
         }, event)
+    }
+
+    __cobp_spawn__ = function (liveCopyName, cbtName, seed) {
+        const fn = cbtFunctions[cbtName]
+        // here bthread is the global function, not ctx.bthread
+        bthread(liveCopyName, function () {
+            fn(seed)
+        })
     }
 
     return Object.freeze({
@@ -88,6 +105,29 @@ const ctx = (function () {
         /** The rows of a defined query, or of a read statement. */
         runQuery: function (nameOrSql, p) {
             return ctx_proxy.runQuery(string('ctx.runQuery', nameOrSql), params('ctx.runQuery', p))
+        },
+        /**
+         * Defines a contextual b-thread: fn(seed) runs as a live copy for every result of the query. The copy
+         * is removed when its result leaves the context, unless options.endWithContext is false.
+         */
+        bthread: function (name, queryName, fn, options) {
+            const cbtName = string('ctx.bthread', name)
+            if (!isString(queryName)) {
+                throw new Error('ctx.bthread: the query of ' + cbtName + ' must be a string')
+            }
+            if (typeof fn !== 'function') {
+                throw new Error('ctx.bthread: the body of ' + cbtName + ' must be a function')
+            }
+            ctx_proxy.defineCbt(cbtName, String(queryName), !(options && options.endWithContext === false))
+            cbtFunctions[cbtName] = fn
+        },
+        /** Whether the result a seed stands for is in the context. */
+        isActive: function (seed) {
+            return ctx_proxy.isActive(seed)
+        },
+        /** A row that keeps the current values of a seed. */
+        freeze: function (seedOrRow) {
+            return ctx_proxy.freeze(seedOrRow)
         }
     })
 })()
