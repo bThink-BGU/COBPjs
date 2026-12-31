@@ -149,7 +149,7 @@ ctx.query('Threat', `
   SELECT a.id AS attacker, k.id AS king
   FROM piece a JOIN piece k ON a.color <> k.color
   WHERE k.kind = 'King'
-`, { key: ['attacker', 'king'] })
+`)
 
 // effect as SQL: parameters come from the selected event's data
 ctx.effect('Move', `
@@ -192,7 +192,7 @@ b-thread or an effect throws.
 | `ctx.schema(sql)` | Run one or more DDL statements. |
 | `ctx.populate(table, rows)` | Insert initial rows; each row is an object keyed by column name. |
 | `ctx.exec(sql, params?)` | Run DML against the initial data. |
-| `ctx.query(name, sql, options?)` | Define a named query. `options.key` is an array of column names that identify a result. |
+| `ctx.query(name, sql)` | Define a named query. Its result must include the primary-key columns of the tables its columns come from (see 5.4). |
 | `ctx.effect(eventName, sqlOrFunction)` | Define the effect of events with that name. One effect per event name; a second definition throws. |
 | `ctx.bthread(name, queryName, fn, options?)` | Define a CBT. `options.endWithContext` defaults to `true`. |
 
@@ -247,10 +247,25 @@ now harmless.
 
 **Query results and identity**
 
-- If a query's result has a column named `id`, that column identifies a
-  result. Otherwise the whole row does. `options.key` overrides both.
+- A named query must select the primary-key columns of every table that one
+  of its result columns comes from (owner's decision). Those columns,
+  together, identify a result; there is no `key` option and no "whole row"
+  fallback. A self-join selects the key once per side, under different
+  names (`a.id AS attacker, k.id AS king`).
+- A named query that selects a column of a table but not all of that
+  table's primary-key columns is rejected when the program starts, naming
+  the query, the table and the missing column. So is a named query with no
+  table column at all (a pure aggregate) and one whose result has two
+  columns with the same name.
+- A table that is used only to filter (joined or in a subquery, with none of
+  its columns selected) is not required to contribute its key. The engine
+  learns where columns come from from the database, not by parsing SQL, and
+  that does not reveal such tables. If leaving the key out makes two result
+  rows indistinguishable, the next rule reports it.
 - If two rows of one result have the same identity, defining or evaluating
   the query is an error.
+- The rule is for named queries. An ad-hoc read with
+  `ctx.runQuery(selectSql)` may select anything, including aggregates.
 - Column names are visible in JS exactly as written in the SQL (`AS player`
   gives `row.player`).
 
@@ -565,7 +580,10 @@ as it stands, the report says so and gives the new numbers alone.
 3. Reading is `ctx.runQuery`; `ctx.query` only defines.
 4. Seeds show current values instead of a frozen copy.
 5. Writing to a seed or row throws instead of being ignored.
-6. Result identity: `id` column, else the whole row, else `options.key`.
+6. Result identity: the primary-key columns of the tables the result's
+   columns come from (the owner's rule). The designer's parts: it is checked
+   through the database's column metadata, and filter-only tables are
+   exempt, with the duplicate-identity error as the safety net.
 7. Ended live copies are removed without being woken, with the interrupt
    handler as the cleanup point, and `endWithContext: false` as the opt-out.
 8. CBTs, queries and effects can be defined only at the top level.

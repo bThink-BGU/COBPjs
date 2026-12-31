@@ -19,6 +19,7 @@
 - A3. A seed is live (it always shows the current values, also after copying and serialization), and `ctx.freeze(seed)` gives a frozen copy.
 
 - A4. Every table must have a primary key; `ctx.schema` rejects a table without one.
+- A5. A named query must select the primary-key columns of every table one of its result columns comes from; those columns are the result's identity. There is no `key` option.
 
 ## Decisions made while executing
 
@@ -451,7 +452,7 @@ public final class ContextEngine implements AutoCloseable {
     void schema(String sql);
     void populate(String table, List<Map<String, Object>> rows);
     void exec(String sql, ParamSource params);
-    void defineQuery(String name, String sql, List<String> keyColumnsOrNull);
+    void defineQuery(String name, String sql);
     void defineEffect(String eventName, String sqlOrNullForJsFunction);
     void defineCbt(String name, String queryName, boolean endWithContext);
 
@@ -499,7 +500,7 @@ Decisions:
 - `applyEffect`: load; run; on any exception `rollback()` and rethrow as `BPjsRuntimeException("Effect of event '<name>' failed: <cause message>", cause)`; otherwise `commit()`, read back the drained dirty tables, and for each one that `equals` the old `TableImage` keep the **old object**. If no table object changed, return `image`. Otherwise return `adopt(image.with(changed))`.
 - After `applyEffect`, cached results of the old image are copied to the new image for every query none of whose tables differ.
 - A query's tables: the base-table names found in `SqlText.identifiers(sql)`. If the SQL mentions any name in `ContextDatabase.viewNames()`, the query is taken to read all tables.
-- Identity: `keyColumnsOrNull` if given; else `["id"]` if the result has a column named `id` (case-insensitive); else all columns. Key columns that are not in the result, and two rows with the same identity, are errors. A query's columns are established at `start()` by running it once; a SQL error there is reported with the query name.
+- Identity (A5): at `start()` each named query is prepared once and its JDBC `ResultSetMetaData` is read: for every result column its label, its source table and its source column (`getTableName`, `getColumnName`). This task adds to `ContextDatabase`: `List<ResultColumn> describe(String selectSql)` (`ResultColumn` has `label`, `table` lower case or null, `column`) and `List<String> primaryKey(String table)`. The identity columns are the result columns, in result order, whose source column is a primary-key column of their source table. Errors, each a `BPjsRuntimeException` naming the query: a source table one of whose primary-key columns is not in the result (name the table and the column); no identity column at all; two result columns with the same label; a SQL error; and, whenever results are computed, two rows with the same identity. The first test of this task must confirm that H2 reports source tables for plain columns, for both sides of a self-join with aliases, and for `SELECT *`; if it does not, stop and report BLOCKED.
 - `select` accepts a statement only if `SqlText.splitStatements` gives exactly one statement and its first keyword is `SELECT`, `WITH`, `VALUES` or `TABLE`. It always ends with `rollback()`.
 - `changes` requires the results of `before` for CBT-bound queries; `applyEffect` computes any that are missing from the old image **before** running the effect.
 
@@ -515,10 +516,14 @@ Decisions:
 | `equalContextsAreTheSameObject` | `Move a2->a3`, then `Move a3->a2` | `assertSame(initial, twiceMoved)` |
 | `jsBodyEffectRunsWithASession` | `defineEffect("Promote", null)`; body does `session.exec("UPDATE piece SET kind='Queen' WHERE id = :id", p -> "p1")` | `p1`'s kind is `Queen` |
 | `sessionIsInvalidAfterTheEffect` | keep the session, call it after `applyEffect` returns | `IllegalStateException` |
-| `defaultIdentityIsTheIdColumn` | query `WhitePawn`: `SELECT * FROM piece WHERE kind='Pawn' AND color='white'` | `identities()` is `[["p1"], ["p2"]]`; `keyColumns()` is `["id"]` |
-| `identityFallsBackToTheWholeRow` | query `Pair`: `SELECT a.id AS attacker, k.id AS king FROM piece a JOIN piece k ON a.color <> k.color WHERE k.kind='King'` | 2 identities, each of size 2 |
-| `explicitKeyIsUsed` | same join plus `a.cell AS cell`, key `["attacker","king"]` | identities of size 2 |
-| `duplicateIdentityIsAnError` | query `SELECT color AS id FROM piece` | `BPjsRuntimeException` at `start()`, naming the query |
+| `identityIsThePrimaryKeyOfTheSourceTable` | query `WhitePawn`: `SELECT * FROM piece WHERE kind='Pawn' AND color='white'` | `identities()` is `[["p1"], ["p2"]]`; `keyColumns()` is `["id"]` |
+| `joinIdentityHasTheKeyOfEachSide` | query `Pair`: `SELECT a.id AS attacker, k.id AS king, a.cell AS cell FROM piece a JOIN piece k ON a.color <> k.color WHERE k.kind='King'` | `keyColumns()` is `["attacker", "king"]`; 2 identities, each of size 2 |
+| `compositePrimaryKeyIsTheIdentity` | table `seat(room VARCHAR, n INT, PRIMARY KEY(room, n))` with 2 rows; query `SELECT * FROM seat` | `keyColumns()` is `["room", "n"]` |
+| `computedColumnsAreAllowedNextToTheKey` | query `SELECT id, UPPER(kind) AS k FROM piece` | accepted; `keyColumns()` is `["id"]` |
+| `missingPrimaryKeyColumnIsRejected` (A5) | query `NoKey`: `SELECT kind, color FROM piece`; and on `seat`: `SELECT room FROM seat` | each: `BPjsRuntimeException` at `start()`; message contains the query name, the table name and the missing column (`id` / `n`) |
+| `queryWithoutTableColumnsIsRejected` (A5) | query `Count`: `SELECT COUNT(*) AS n FROM piece` | `BPjsRuntimeException` at `start()`, naming `Count` |
+| `duplicateColumnLabelIsRejected` | query `Dup`: `SELECT * FROM piece a JOIN piece k ON a.color <> k.color` | `BPjsRuntimeException` at `start()`, naming `Dup` and the label `id` |
+| `duplicateIdentityIsAnError` | add a black pawn; query `OneSide`: `SELECT a.id AS attacker FROM piece a JOIN piece k ON a.color <> k.color` | `BPjsRuntimeException` at `start()`, naming `OneSide` |
 | `changesReportAddedAndRemoved` | CBT on `WhitePawn`; effect `Capture`: `DELETE FROM piece WHERE id = :id`; apply with `p1` | one `QueryChange` for `WhitePawn`, `removed == [["p1"]]`, `added` empty |
 | `joinChangesWhenEitherSideChanges` | CBT on `Pair`; delete `k` | `removed` has 2 identities |
 | `queriesOnUnchangedTablesAreNotReported` | second table `room`, CBT on `SELECT * FROM room`; apply `Capture` | no `QueryChange` for it; its cached `QueryResult` object is the same on both images |
@@ -576,7 +581,7 @@ public final class ContextJsProxy {
     public void schema(String sql);
     public void populate(String table, Object jsArrayOfObjects);
     public void exec(String sql, Object jsParamsOrNull);
-    public void defineQuery(String name, String sql, Object jsArrayOfKeyColumnsOrNull);
+    public void defineQuery(String name, String sql);
     public void defineEffect(String eventName, String sqlOrNull);
     public Object runQuery(String nameOrSql, Object jsParamsOrNull);   // a JS array of ContextRow
 }
@@ -605,7 +610,7 @@ static final class SnapshotRecorder extends SimpleEventSelectionStrategy {   // 
 | Name | Behaviour |
 |------|-----------|
 | `ctx.schema(sql)`, `ctx.populate(table, rows)`, `ctx.exec(sql, params)` | delegate to `ctx_proxy` |
-| `ctx.query(name, sql, options)` | `ctx_proxy.defineQuery(name, sql, options && options.key ? options.key : null)` |
+| `ctx.query(name, sql)` | `ctx_proxy.defineQuery(name, sql)`. A third argument throws an `Error` saying that a query's identity is the primary keys it selects and that there is no `key` option |
 | `ctx.effect(eventName, sqlOrFunction)` | a string goes to `ctx_proxy.defineEffect(eventName, sql)`; a function calls `ctx_proxy.defineEffect(eventName, null)` first, then is kept in a registry object owned by `ctx` |
 | `ctx.bthread(name, queryName, fn, options)` | Task 6 |
 | `ctx.runQuery(nameOrSql, params)` | `ctx_proxy.runQuery(nameOrSql, params)`; returns a JS array of rows |
@@ -729,7 +734,7 @@ ctx.effect('rename', `UPDATE room SET kind = :kind WHERE id = :room`)
 | `cbtInsideBThreadThrows` (10) | b-thread calls `ctx.bthread(...)` in try/catch, requests `threw` | trace `["threw"]` |
 | `removingAFinishedLiveCopyIsNotAnError` | CBT finishes immediately; b-thread requests leave r1 | trace `["leave"]`, no error |
 | `onlyTheNetChangeOfAnEffectCounts` | `ctx.effect('blink', 'UPDATE room SET occupied = FALSE WHERE id = :room; UPDATE room SET occupied = TRUE WHERE id = :room')`; CBT: `sync({waitFor: Event('blink')}); sync({request: Event('still ' + room.id)})`; b-thread requests `blink` for `r1`; `SnapshotRecorder` | trace `["blink", "still r1"]`; the store's image is the same object before and after `blink` |
-| `duplicateIdentityAfterAnEffectIsAViolation` (10) | add `CREATE TABLE tag(room VARCHAR, label VARCHAR, PRIMARY KEY(room, label))`; query `Tagged`: `SELECT t.room AS id FROM tag t`; CBT on it; effect `tag`: `INSERT INTO tag VALUES (:room, :label)`; b-thread requests `tag` twice for `r1` with labels `a`, `b`; verify | violation found, message contains `Tagged` |
+| `duplicateIdentityAfterAnEffectIsAViolation` (10) | add `CREATE TABLE tag(room VARCHAR, label VARCHAR, PRIMARY KEY(room, label))`; query `Tagged`: `SELECT r.id AS id FROM room r JOIN tag t ON t.room = r.id` (the tag table only filters, so its key is not required); CBT on it; effect `tag`: `INSERT INTO tag VALUES (:room, :label)`; b-thread requests `tag` twice for `r1` with labels `a`, `b`; verify | violation found, message contains `Tagged` |
 | `seedsAndRowsCanBePrinted` | CBT: `sync({request: Event(String(room) + '|' + String(ctx.runQuery('SELECT id FROM room WHERE id = :id', room)[0]))})` | trace `["Occupied[r1]|{id: r1}"]` |
 | `secondCopyStartsNextToAKeptAliveOne` (A2) | CBT with `{endWithContext: false}` requests `on <id>`, then waits forever; b-thread: leave r1, enter r1; `SnapshotRecorder` | `on r1` twice; the last snapshot holds two b-threads named `Live copy: ... [r1]` or one if they reached the same state |
 
