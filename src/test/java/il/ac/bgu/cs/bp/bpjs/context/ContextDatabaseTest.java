@@ -284,6 +284,53 @@ class ContextDatabaseTest {
     }
 
     @Test
+    void describeReportsTheSourceColumns() {
+        setUp("CREATE TABLE Piece(id VARCHAR PRIMARY KEY, cell VARCHAR)");
+        assertEquals(List.of("id|piece|id", "c|piece|cell", "u|null|u"),
+                describe("SELECT id, cell AS c, UPPER(cell) AS u FROM piece"));
+        assertEquals(List.of("attacker|piece|id", "king|piece|id"),
+                describe("SELECT a.id AS attacker, k.id AS king FROM piece a JOIN piece k ON a.id <> k.id"));
+        assertEquals(List.of("id|piece|id", "cell|piece|cell"), describe("SELECT * FROM PIECE"));
+        assertEquals(List.of("id"), db.primaryKey("PIECE"));
+    }
+
+    @Test
+    void columnsOfViewsAndSubqueriesHaveNoSourceTable() {
+        setUp("CREATE TABLE piece(id VARCHAR PRIMARY KEY); CREATE VIEW v AS SELECT * FROM piece");
+        assertEquals(List.of("id|null|id"), describe("SELECT * FROM v"));
+        assertEquals(List.of("id|null|id"), describe("SELECT id FROM (SELECT * FROM piece) t"));
+        assertEquals(List.of("id|null|id"), describe("WITH t AS (SELECT * FROM piece) SELECT * FROM t"));
+    }
+
+    private List<String> describe(String sql) {
+        return db.describe(sql).stream().map(c -> c.label + "|" + c.table + "|" + c.column)
+                .collect(Collectors.toList());
+    }
+
+    @Test
+    void invisibleColumnIsRejected() {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> db.executeDdl("CREATE TABLE t(id INT PRIMARY KEY, secret INT INVISIBLE)"));
+        assertTrue(e.getMessage().contains("'t.secret'"), e.getMessage());
+        assertTrue(e.getMessage().contains("INVISIBLE"), e.getMessage());
+    }
+
+    /** A trigger that does nothing. */
+    public static final class NoTrigger implements org.h2.api.Trigger {
+        @Override
+        public void fire(java.sql.Connection connection, Object[] oldRow, Object[] newRow) {
+        }
+    }
+
+    @Test
+    void triggerIsRejected() {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> db.executeDdl("CREATE TABLE t(id INT PRIMARY KEY);"
+                        + "CREATE TRIGGER audit BEFORE INSERT ON t FOR EACH ROW CALL '" + NoTrigger.class.getName() + "'"));
+        assertTrue(e.getMessage().contains("'audit'"), e.getMessage());
+    }
+
+    @Test
     void failedLoadChangesNothing() {
         twoTables();
         ContextImage before = db.readAll();

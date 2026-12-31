@@ -1,0 +1,604 @@
+package il.ac.bgu.cs.bp.bpjs.context;
+
+import il.ac.bgu.cs.bp.bpjs.exceptions.BPjsRuntimeException;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Supplier;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+
+/**
+ * The context layer's logic. It holds the definitions (schema, initial data, named queries, effects
+ * and the queries the contextual b-threads are bound to), applies effects to images, evaluates
+ * queries on images, and tells which query results an effect added or removed.
+ * <p>
+ * Definitions are accepted until {@link #start()}. The database is a working copy that is brought in
+ * line with whatever image is needed. All methods are thread safe.
+ */
+public final class ContextEngine implements AutoCloseable {
+
+    private static final Set<String> READ_KEYWORDS = Set.of("SELECT", "WITH", "VALUES", "TABLE");
+    private static final Set<String> CHANGE_KEYWORDS = Set.of("INSERT", "UPDATE", "DELETE", "MERGE");
+
+    /** A contextual b-thread definition. */
+    static final class CbtDef {
+        final String name;
+        final String query;
+        final boolean endWithContext;
+
+        private CbtDef(String name, String query, boolean endWithContext) {
+            this.name = name;
+            this.query = query;
+            this.endWithContext = endWithContext;
+        }
+    }
+
+    /** The identities that appeared in and disappeared from a query's result, sorted. */
+    static final class QueryChange {
+        final String query;
+        final List<List<Object>> added;
+        final List<List<Object>> removed;
+
+        private QueryChange(String query, List<List<Object>> added, List<List<Object>> removed) {
+            this.query = query;
+            this.added = added;
+            this.removed = removed;
+        }
+    }
+
+    /** The body of an effect that is a JS function. */
+    @FunctionalInterface
+    interface EffectBody {
+        void run(EffectSession session);
+    }
+
+    /** The database access of a running effect; valid only while the effect runs. */
+    interface EffectSession {
+        Rows query(String sql, ParamSource params);
+
+        int exec(String sql, ParamSource params);
+    }
+
+    private static final class QueryDef {
+        final String name;
+        final String sql;
+        /** The base tables the query reads, in lower case. Set at start. */
+        Set<String> tables;
+        /** The positions of the identity columns in the result. Set at start. */
+        int[] key;
+
+        QueryDef(String name, String sql) {
+            this.name = name;
+            this.sql = sql;
+        }
+    }
+
+    private final ReentrantLock lock = new ReentrantLock();
+    private final ContextDatabase db = new ContextDatabase();
+    private final Map<String, QueryDef> queries = new LinkedHashMap<>();
+    /** By event name; the value is null for an effect that is a JS function. */
+    private final Map<String, String> effects = new HashMap<>();
+    private final Map<String, CbtDef> cbts = new LinkedHashMap<>();
+    /** The canonical images; an image's id is its position. */
+    private final List<ContextImage> images = new ArrayList<>();
+    private final Map<ContextImage, Long> ids = new HashMap<>();
+    /** Null until started. */
+    private ContextImage initial;
+    /** The image the database holds; null if unknown. */
+    private ContextImage loaded;
+    private boolean effectRunning;
+    private boolean portableSnapshots;
+    private boolean closed;
+
+    public ContextEngine() {
+    }
+
+    // --- definitions
+
+    public void schema(String sql) {
+        locked(() -> define("ctx.schema", () -> db.executeDdl(sql)));
+    }
+
+    public void populate(String table, List<Map<String, Object>> rows) {
+        locked(() -> define("populate('" + table + "')", () -> db.insertRows(table, rows)));
+    }
+
+    public void exec(String sql, ParamSource params) {
+        locked(() -> define("ctx.exec", () -> change(sql, params)));
+    }
+
+    public void defineQuery(String name, String sql) {
+        locked(() -> {
+            checkDefining();
+            if (queries.containsKey(name)) {
+                throw new BPjsRuntimeException("Query '" + name + "' is already defined");
+            }
+            queries.put(name, new QueryDef(name, readStatement("Query '" + name + "'", sql)));
+            return null;
+        });
+    }
+
+    /** The effect of events named eventName: SQL statements, or null for a JS function. */
+    public void defineEffect(String eventName, String sqlOrNullForJsFunction) {
+        locked(() -> {
+            checkDefining();
+            if (effects.containsKey(eventName)) {
+                throw new BPjsRuntimeException("An effect for event '" + eventName + "' is already defined");
+            }
+            effects.put(eventName, sqlOrNullForJsFunction);
+            return null;
+        });
+    }
+
+    public void defineCbt(String name, String queryName, boolean endWithContext) {
+        locked(() -> {
+            checkDefining();
+            if (cbts.containsKey(name)) {
+                throw new BPjsRuntimeException("Contextual b-thread '" + name + "' is already defined");
+            }
+            if (!queries.containsKey(queryName)) {
+                throw new BPjsRuntimeException("Contextual b-thread '" + name + "' is bound to query '"
+                        + queryName + "', which is not defined");
+            }
+            cbts.put(name, new CbtDef(name, queryName, endWithContext));
+            return null;
+        });
+    }
+
+    // --- running
+
+    /** Freezes the definitions and returns the canonical initial image. Idempotent. */
+    ContextImage start() {
+        return locked(() -> {
+            if (initial != null) {
+                return initial;
+            }
+            db.commit();
+            db.drainDirtyTables();
+            ContextImage image = wrapped("Reading the initial context", db::readAll);
+            Map<String, QueryResult> results = new HashMap<>();
+            for (QueryDef query : queries.values()) {
+                prepare(query);
+                results.put(query.name, evaluate(query));
+            }
+            initial = adopt(image);
+            initial.cachedResults().putAll(results);
+            loaded = initial;
+            return initial;
+        });
+    }
+
+    boolean isStarted() {
+        return locked(() -> initial != null);
+    }
+
+    boolean hasEffect(String eventName) {
+        return locked(() -> effects.containsKey(eventName));
+    }
+
+    boolean isQuery(String name) {
+        return locked(() -> queries.containsKey(name));
+    }
+
+    /** In definition order. */
+    Collection<CbtDef> cbts() {
+        return locked(() -> Collections.unmodifiableList(new ArrayList<>(cbts.values())));
+    }
+
+    Collection<CbtDef> cbtsOf(String queryName) {
+        return locked(() -> cbts.values().stream()
+                .filter(cbt -> cbt.query.equals(queryName))
+                .collect(Collectors.toUnmodifiableList()));
+    }
+
+    /**
+     * Applies the effect of eventName in one transaction. The statements of a SQL effect get eventData as
+     * parameters; a JS function effect runs jsBody. Returns image itself when nothing changed.
+     */
+    ContextImage applyEffect(ContextImage image, String eventName, ParamSource eventData, EffectBody jsBody) {
+        return locked(() -> {
+            checkStartedAndIdle();
+            if (!effects.containsKey(eventName)) {
+                throw new BPjsRuntimeException("There is no effect for event '" + eventName + "'");
+            }
+            // changes() needs the results of the old image, which are cheapest to get while it is loaded
+            for (CbtDef cbt : cbts.values()) {
+                results(image, cbt.query);
+            }
+            load(image);
+            boolean done = false;
+            try {
+                runEffect(effects.get(eventName), eventData, jsBody);
+                db.commit();
+                ContextImage result = readChanges(image);
+                loaded = result;
+                done = true;
+                return result;
+            } catch (RuntimeException e) {
+                throw new BPjsRuntimeException(
+                        "Effect of event '" + eventName + "' failed: " + e.getMessage(), e);
+            } finally {
+                if (!done) {
+                    db.rollback();
+                    db.drainDirtyTables();
+                    // had the effect been committed, the database would no longer hold the image
+                    loaded = null;
+                }
+            }
+        });
+    }
+
+    /** Results of a defined query for an image; cached on the image. */
+    QueryResult results(ContextImage image, String queryName) {
+        return locked(() -> {
+            checkStarted();
+            QueryDef query = queries.get(queryName);
+            if (query == null) {
+                throw new BPjsRuntimeException("There is no query '" + queryName + "'");
+            }
+            ContextImage canonical = adopt(image);
+            QueryResult result = canonical.cachedResults().get(queryName);
+            if (result == null) {
+                checkStartedAndIdle();
+                load(canonical);
+                result = evaluate(query);
+                canonical.cachedResults().put(queryName, result);
+            }
+            return result;
+        });
+    }
+
+    /** Ad-hoc read against an image. Rejects anything that is not a single read statement. */
+    Rows select(ContextImage image, String sql, ParamSource params) {
+        return locked(() -> {
+            checkStartedAndIdle();
+            String statement = readStatement("The read", sql);
+            load(image);
+            try {
+                return wrapped("The read", () -> db.select(statement, params));
+            } finally {
+                db.rollback();
+            }
+        });
+    }
+
+    /** For every query that has a CBT and reads a table that differs between the two images. */
+    List<QueryChange> changes(ContextImage before, ContextImage after) {
+        return locked(() -> {
+            checkStarted();
+            Set<String> changed = before.tablesDifferingFrom(after);
+            Set<String> bound = cbts.values().stream().map(cbt -> cbt.query)
+                    .collect(Collectors.toCollection(LinkedHashSet::new));
+            List<QueryChange> changes = new ArrayList<>();
+            for (String name : bound) {
+                if (Collections.disjoint(queries.get(name).tables, changed)) {
+                    continue;
+                }
+                QueryResult old = results(before, name);
+                QueryResult current = results(after, name);
+                changes.add(new QueryChange(name, missingFrom(old, current), missingFrom(current, old)));
+            }
+            return changes;
+        });
+    }
+
+    // --- registry
+
+    /** The canonical instance equal to image (registering it if new), attached to this engine. */
+    ContextImage adopt(ContextImage image) {
+        return locked(() -> {
+            Long id = ids.get(image);
+            if (id != null) {
+                return images.get(id.intValue());
+            }
+            // an image of another engine carries that engine's cached results, so it is copied
+            ContextImage canonical = image.engine() == null || image.engine() == this
+                    ? image : image.with(List.of());
+            canonical.attach(this);
+            ids.put(canonical, (long) images.size());
+            images.add(canonical);
+            return canonical;
+        });
+    }
+
+    long idOf(ContextImage canonicalImage) {
+        return locked(() -> {
+            Long id = ids.get(canonicalImage);
+            if (id == null) {
+                throw new IllegalStateException("The context image is not registered");
+            }
+            return id;
+        });
+    }
+
+    ContextImage byId(long id) {
+        return locked(() -> {
+            if (id < 0 || id >= images.size()) {
+                throw new IllegalStateException("There is no context image with id " + id);
+            }
+            return images.get((int) id);
+        });
+    }
+
+    public void setPortableSnapshots(boolean portable) {
+        locked(() -> portableSnapshots = portable);
+    }
+
+    public boolean isPortableSnapshots() {
+        return locked(() -> portableSnapshots);
+    }
+
+    @Override
+    public void close() {
+        lock.lock();
+        try {
+            if (!closed) {
+                closed = true;
+                images.clear();
+                ids.clear();
+                db.close();
+            }
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    // --- internals; all are called with the lock held
+
+    private <T> T locked(Supplier<T> action) {
+        lock.lock();
+        try {
+            if (closed) {
+                throw new IllegalStateException("The context engine is closed");
+            }
+            return action.get();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private void checkDefining() {
+        if (initial != null) {
+            throw new IllegalStateException("Context definitions must be called from top-level program code");
+        }
+    }
+
+    private void checkStarted() {
+        if (initial == null) {
+            throw new IllegalStateException("The context engine was not started");
+        }
+    }
+
+    /** Loading another image, or reading, would interfere with the transaction of a running effect. */
+    private void checkStartedAndIdle() {
+        checkStarted();
+        if (effectRunning) {
+            throw new BPjsRuntimeException("The engine cannot read the database while an effect runs;"
+                    + " use the effect's db object");
+        }
+    }
+
+    /** Runs a definition that writes to the database, in a transaction of its own. */
+    private Void define(String what, Runnable action) {
+        checkDefining();
+        boolean done = false;
+        try {
+            wrapped(what, () -> {
+                action.run();
+                db.commit();
+                return null;
+            });
+            done = true;
+        } finally {
+            if (!done) {
+                db.rollback();
+            }
+        }
+        return null;
+    }
+
+    private static <T> T wrapped(String what, Supplier<T> action) {
+        try {
+            return action.get();
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            throw new BPjsRuntimeException(what + " failed: " + e.getMessage(), e);
+        }
+    }
+
+    private void load(ContextImage image) {
+        if (loaded != image) {
+            wrapped("Loading the context", () -> {
+                db.load(image, loaded);
+                return null;
+            });
+            loaded = image;
+        }
+    }
+
+    private static String readStatement(String what, String sql) {
+        List<String> statements = SqlText.splitStatements(sql);
+        if (statements.size() != 1 || !READ_KEYWORDS.contains(SqlText.firstKeyword(statements.get(0)))) {
+            throw new BPjsRuntimeException(what + " must be a single SELECT, WITH, VALUES or TABLE statement,"
+                    + " not: " + sql);
+        }
+        return statements.get(0);
+    }
+
+    /** Runs data changing statements and returns the number of rows changed. Nothing runs if one is not allowed. */
+    private int change(String sql, ParamSource params) {
+        List<String> statements = SqlText.splitStatements(sql);
+        for (String statement : statements) {
+            String keyword = SqlText.firstKeyword(statement);
+            if (!CHANGE_KEYWORDS.contains(keyword)) {
+                throw new BPjsRuntimeException("'" + keyword + "' is not allowed here: only INSERT, UPDATE,"
+                        + " DELETE and MERGE statements can change the context");
+            }
+        }
+        int count = 0;
+        for (String statement : statements) {
+            count += db.execute(statement, params);
+        }
+        return count;
+    }
+
+    private void runEffect(String sql, ParamSource eventData, EffectBody jsBody) {
+        if (sql != null) {
+            change(sql, eventData);
+            return;
+        }
+        Session session = new Session();
+        effectRunning = true;
+        try {
+            jsBody.run(session);
+        } finally {
+            session.valid = false;
+            effectRunning = false;
+        }
+    }
+
+    private final class Session implements EffectSession {
+        private boolean valid = true;
+
+        @Override
+        public Rows query(String sql, ParamSource params) {
+            return locked(() -> {
+                checkValid();
+                String statement = readStatement("db.query", sql);
+                return wrapped("db.query", () -> db.select(statement, params));
+            });
+        }
+
+        @Override
+        public int exec(String sql, ParamSource params) {
+            return locked(() -> {
+                checkValid();
+                return wrapped("db.exec", () -> change(sql, params));
+            });
+        }
+
+        private void checkValid() {
+            if (!valid) {
+                throw new IllegalStateException("db can be used only while its effect runs");
+            }
+        }
+    }
+
+    /** The image the database holds after a committed effect on before. */
+    private ContextImage readChanges(ContextImage before) {
+        List<TableImage> replaced = new ArrayList<>();
+        Set<String> changed = new HashSet<>();
+        for (String table : db.drainDirtyTables()) {
+            TableImage current = db.readTable(table);
+            if (!current.equals(before.tables().get(table))) {
+                replaced.add(current);
+                changed.add(table);
+            }
+        }
+        if (replaced.isEmpty()) {
+            return before;
+        }
+        ContextImage after = adopt(before.with(replaced));
+        // results are cached on the canonical instance, which before need not be
+        adopt(before).cachedResults().forEach((name, result) -> {
+            if (Collections.disjoint(queries.get(name).tables, changed)) {
+                after.cachedResults().putIfAbsent(name, result);
+            }
+        });
+        return after;
+    }
+
+    /** Finds the tables the query reads and the columns that identify its results. */
+    private void prepare(QueryDef query) {
+        String what = "Query '" + query.name + "'";
+        List<ContextDatabase.ResultColumn> columns = wrapped(what, () -> db.describe(query.sql));
+
+        Set<String> labels = new HashSet<>();
+        /* the selected columns of each source table, in lower case */
+        Map<String, Set<String>> selected = new LinkedHashMap<>();
+        for (ContextDatabase.ResultColumn column : columns) {
+            if (!labels.add(column.label)) {
+                throw new BPjsRuntimeException(what + " has two result columns named '" + column.label + "'");
+            }
+            if (column.table != null) {
+                selected.computeIfAbsent(column.table, t -> new HashSet<>())
+                        .add(column.column.toLowerCase(Locale.ROOT));
+            }
+        }
+        selected.forEach((table, names) -> {
+            for (String keyColumn : db.primaryKey(table)) {
+                if (!names.contains(keyColumn.toLowerCase(Locale.ROOT))) {
+                    throw new BPjsRuntimeException(what + " selects columns of table '" + table
+                            + "' but not its primary key column '" + keyColumn + "'");
+                }
+            }
+        });
+        query.key = IntStream.range(0, columns.size())
+                .filter(i -> isKeyColumn(columns.get(i)))
+                .toArray();
+        if (query.key.length == 0) {
+            throw new BPjsRuntimeException(what + " selects no primary key column, so its results have no"
+                    + " identity. Select the primary key of a table directly, not through a view or subquery.");
+        }
+        query.tables = tablesReadBy(query.sql);
+    }
+
+    private boolean isKeyColumn(ContextDatabase.ResultColumn column) {
+        return column.table != null
+                && db.primaryKey(column.table).stream().anyMatch(column.column::equalsIgnoreCase);
+    }
+
+    private Set<String> tablesReadBy(String sql) {
+        Set<String> identifiers = SqlText.identifiers(sql);
+        // what a view reads is not in the text, and Unicode-escaped names are not decoded
+        if (!Collections.disjoint(identifiers, db.viewNames()) || sql.toUpperCase(Locale.ROOT).contains("U&\"")) {
+            return db.tableNames();
+        }
+        Set<String> tables = new LinkedHashSet<>(identifiers);
+        tables.retainAll(db.tableNames());
+        return tables;
+    }
+
+    /** Runs the query on what the database holds. */
+    private QueryResult evaluate(QueryDef query) {
+        String what = "Query '" + query.name + "'";
+        Rows rows;
+        try {
+            rows = wrapped(what, () -> db.select(query.sql, ParamSource.NONE));
+        } finally {
+            db.rollback();
+        }
+        TreeMap<List<Object>, Object[]> byIdentity =
+                new TreeMap<>((a, b) -> SqlValues.ROW_ORDER.compare(a.toArray(), b.toArray()));
+        for (Object[] row : rows.rows()) {
+            // a list that may hold null, which the key of an outer-joined table can be
+            List<Object> identity = Collections.unmodifiableList(
+                    Arrays.stream(query.key).mapToObj(i -> row[i]).collect(Collectors.toList()));
+            if (byIdentity.put(identity, row) != null) {
+                throw new BPjsRuntimeException(what + ": two result rows have the same identity " + identity);
+            }
+        }
+        List<String> keyColumns = Arrays.stream(query.key)
+                .mapToObj(rows.columns()::get).collect(Collectors.toList());
+        return new QueryResult(rows.columns(), keyColumns, byIdentity);
+    }
+
+    /** The identities of result that other lacks. */
+    private static List<List<Object>> missingFrom(QueryResult other, QueryResult result) {
+        return result.identities().stream()
+                .filter(identity -> !other.contains(identity))
+                .collect(Collectors.toList());
+    }
+}

@@ -41,6 +41,23 @@ import java.util.stream.IntStream;
 final class ContextDatabase implements AutoCloseable {
 
     private static final String SCHEMA = "PUBLIC";
+    private static final String SUPPLY_IDS =
+            " Sequences and identity columns are not supported; ids must be supplied by the program.";
+
+    /** Where a column of a query's result comes from. */
+    static final class ResultColumn {
+        final String label;
+        /** The base table, in lower case; null if the column is not taken directly from one. */
+        final String table;
+        /** The column's name in that table; meaningless if there is no table. */
+        final String column;
+
+        private ResultColumn(String label, String table, String column) {
+            this.label = label;
+            this.table = table;
+            this.column = column;
+        }
+    }
 
     /** What the catalog says about a table. */
     private static final class Table {
@@ -81,7 +98,8 @@ final class ContextDatabase implements AutoCloseable {
      * Runs one or more statements.
      *
      * @throws IllegalArgumentException if a statement fails, or afterwards a table has no primary key
-     *                                  or there is an identity column or a sequence.
+     *                                  or there is an identity column, a sequence, an invisible column
+     *                                  or a trigger.
      */
     void executeDdl(String sql) {
         checkOpen();
@@ -95,6 +113,34 @@ final class ContextDatabase implements AutoCloseable {
         }
         catalog(); // rejects a table without a primary key
         rejectGeneratedIds();
+        rejectHiddenBehaviour();
+    }
+
+    /**
+     * The columns of the query's result. Columns of views, subqueries and common table expressions
+     * have no source table.
+     */
+    List<ResultColumn> describe(String selectSql) {
+        checkOpen();
+        try (PreparedStatement s = connection.prepareStatement(NamedParams.parse(selectSql).jdbcSql())) {
+            ResultSetMetaData metaData = s.getMetaData();
+            List<ResultColumn> columns = new ArrayList<>();
+            for (int i = 1; i <= metaData.getColumnCount(); i++) {
+                String table = metaData.getTableName(i).toLowerCase(Locale.ROOT);
+                boolean base = SCHEMA.equalsIgnoreCase(metaData.getSchemaName(i)) && catalog().containsKey(table);
+                columns.add(new ResultColumn(metaData.getColumnLabel(i), base ? table : null,
+                        metaData.getColumnName(i)));
+            }
+            return columns;
+        } catch (SQLException e) {
+            throw failure(selectSql, e);
+        }
+    }
+
+    /** The primary key columns of the table, in key order. The table name is matched ignoring case. */
+    List<String> primaryKey(String table) {
+        checkOpen();
+        return Collections.unmodifiableList(table(table).primaryKey);
     }
 
     /** The base tables, in lower case. */
@@ -303,16 +349,25 @@ final class ContextDatabase implements AutoCloseable {
         rejectFirst("SELECT TABLE_NAME || '.' || COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS"
                         + " WHERE TABLE_SCHEMA = '" + SCHEMA + "' AND IS_IDENTITY = 'YES'"
                         + " ORDER BY TABLE_NAME, ORDINAL_POSITION",
-                "Column '%s' is an identity (auto-increment) column.");
+                "Column '%s' is an identity (auto-increment) column." + SUPPLY_IDS);
         rejectFirst("SELECT SEQUENCE_NAME FROM INFORMATION_SCHEMA.SEQUENCES ORDER BY SEQUENCE_NAME",
-                "'%s' is a sequence.");
+                "'%s' is a sequence." + SUPPLY_IDS);
+    }
+
+    /** Rewriting a table would lose the values of invisible columns and fire triggers. */
+    private void rejectHiddenBehaviour() {
+        rejectFirst("SELECT TABLE_NAME || '.' || COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS"
+                        + " WHERE TABLE_SCHEMA = '" + SCHEMA + "' AND IS_VISIBLE = FALSE"
+                        + " ORDER BY TABLE_NAME, ORDINAL_POSITION",
+                "Column '%s' is INVISIBLE. Invisible columns are not supported.");
+        rejectFirst("SELECT TRIGGER_NAME FROM INFORMATION_SCHEMA.TRIGGERS ORDER BY TRIGGER_NAME",
+                "'%s' is a trigger. Triggers are not supported.");
     }
 
     private void rejectFirst(String sql, String message) {
         List<String> found = strings(sql);
         if (!found.isEmpty()) {
-            throw new IllegalArgumentException(String.format(message, found.get(0))
-                    + " Sequences and identity columns are not supported; ids must be supplied by the program.");
+            throw new IllegalArgumentException(String.format(message, found.get(0)));
         }
     }
 
@@ -347,7 +402,7 @@ final class ContextDatabase implements AutoCloseable {
     private Map<String, Table> catalog() {
         if (catalog == null) {
             Map<String, Table> tables = new LinkedHashMap<>();
-            namesOfType("BASE TABLE").forEach((key, name) -> tables.put(key, new Table(name, primaryKey(name),
+            namesOfType("BASE TABLE").forEach((key, name) -> tables.put(key, new Table(name, readPrimaryKey(name),
                     new LinkedHashSet<>(strings("SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS"
                             + " WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND IS_GENERATED = 'ALWAYS'", SCHEMA, name)))));
             catalog = tables;
@@ -364,8 +419,7 @@ final class ContextDatabase implements AutoCloseable {
         return table;
     }
 
-    /** The primary key columns of the table, in key order. */
-    private List<String> primaryKey(String table) {
+    private List<String> readPrimaryKey(String table) {
         SortedMap<Short, String> columns = new TreeMap<>();
         try (ResultSet result = connection.getMetaData().getPrimaryKeys(null, SCHEMA, table)) {
             while (result.next()) {

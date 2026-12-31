@@ -1,0 +1,491 @@
+package il.ac.bgu.cs.bp.bpjs.context;
+
+import il.ac.bgu.cs.bp.bpjs.exceptions.BPjsRuntimeException;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.ObjectInputStream;
+import java.io.ObjectOutputStream;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class ContextEngineTest {
+
+    private static final String WHITE_PAWNS = "SELECT * FROM piece WHERE kind='Pawn' AND color='white'";
+    private static final String PAIRS = "SELECT a.id AS attacker, k.id AS king, a.cell AS cell"
+            + " FROM piece a JOIN piece k ON a.color <> k.color WHERE k.kind='King'";
+
+    private final ContextEngine engine = new ContextEngine();
+
+    @BeforeEach
+    void define() {
+        engine.schema("CREATE TABLE piece(id VARCHAR PRIMARY KEY, kind VARCHAR, color VARCHAR, cell VARCHAR)");
+        engine.populate("piece", List.of(
+                piece("p1", "Pawn", "white", "a2"),
+                piece("p2", "Pawn", "white", "b2"),
+                piece("k", "King", "black", "e8")));
+        engine.defineEffect("Move", "UPDATE piece SET cell = :dst WHERE cell = :src");
+    }
+
+    @AfterEach
+    void close() {
+        engine.close();
+    }
+
+    private static Map<String, Object> piece(String id, String kind, String color, String cell) {
+        return Map.of("id", id, "kind", kind, "color", color, "cell", cell);
+    }
+
+    private static ParamSource params(Map<String, Object> values) {
+        return path -> {
+            if (!values.containsKey(path)) {
+                throw new IllegalArgumentException("no parameter " + path);
+            }
+            return values.get(path);
+        };
+    }
+
+    private ContextImage apply(ContextImage image, String event, Map<String, Object> data) {
+        return engine.applyEffect(image, event, params(data), null);
+    }
+
+    private ContextImage move(ContextImage image, String src, String dst) {
+        return apply(image, "Move", Map.of("src", src, "dst", dst));
+    }
+
+    private static List<List<Object>> values(Rows rows) {
+        return rows.rows().stream().map(Arrays::asList).collect(Collectors.toList());
+    }
+
+    private List<List<Object>> read(ContextImage image, String sql) {
+        return values(engine.select(image, sql, ParamSource.NONE));
+    }
+
+    private List<List<Object>> content(ContextImage image) {
+        return read(image, "SELECT * FROM piece ORDER BY id");
+    }
+
+    private static BPjsRuntimeException rejected(Executable action, String... fragments) {
+        BPjsRuntimeException e = assertThrows(BPjsRuntimeException.class, action);
+        for (String fragment : fragments) {
+            assertTrue(e.getMessage().contains(fragment), e.getMessage());
+        }
+        return e;
+    }
+
+    @Test
+    void startReturnsTheInitialImage() {
+        assertFalse(engine.isStarted());
+        ContextImage image = engine.start();
+        assertTrue(engine.isStarted());
+        assertSame(image, engine.start());
+        assertEquals(3, image.tables().get("piece").rows().size());
+    }
+
+    @Test
+    void definitionsAfterStartAreRejected() {
+        engine.defineQuery("WhitePawn", WHITE_PAWNS);
+        engine.start();
+        List<Executable> definitions = List.of(
+                () -> engine.schema("CREATE TABLE t(id INT PRIMARY KEY)"),
+                () -> engine.populate("piece", List.of()),
+                () -> engine.exec("DELETE FROM piece", ParamSource.NONE),
+                () -> engine.defineQuery("q", "SELECT * FROM piece"),
+                () -> engine.defineEffect("e", "DELETE FROM piece"),
+                () -> engine.defineCbt("c", "WhitePawn", true));
+        for (Executable definition : definitions) {
+            IllegalStateException e = assertThrows(IllegalStateException.class, definition);
+            assertTrue(e.getMessage().contains("top-level"), e.getMessage());
+        }
+    }
+
+    @Test
+    void topLevelExecChangesTheInitialData() {
+        engine.exec("UPDATE piece SET cell = :c WHERE id = 'p1'; DELETE FROM piece WHERE id = 'k'",
+                params(Map.of("c", "h1")));
+        assertEquals(List.of(List.of("p1", "h1"), List.of("p2", "b2")),
+                read(engine.start(), "SELECT id, cell FROM piece"));
+    }
+
+    @Test
+    void sqlEffectUsesEventDataAsParameters() {
+        ContextImage image = engine.start();
+        ContextImage moved = move(image, "a2", "a3");
+        assertNotEquals(image, moved);
+        assertEquals(List.of(List.of("a3")), read(moved, "SELECT cell FROM piece WHERE id = 'p1'"));
+    }
+
+    @Test
+    void multiStatementEffectIsOneTransaction() {
+        engine.defineQuery("All", "SELECT * FROM piece");
+        engine.defineEffect("Bad", "DELETE FROM piece; UPDATE nosuch SET x = 1");
+        ContextImage image = engine.start();
+        rejected(() -> apply(image, "Bad", Map.of()), "Bad");
+        assertEquals(3, content(image).size());
+        assertEquals(3, engine.results(image, "All").identities().size());
+        assertNotEquals(image, move(image, "a2", "a3"));
+    }
+
+    @Test
+    void effectsAcceptOnlyDataChangingStatements() {
+        engine.defineEffect("Truncate", "TRUNCATE TABLE piece");
+        engine.defineEffect("Create", "DELETE FROM piece; CREATE TABLE t(id INT PRIMARY KEY)");
+        engine.defineEffect("Commit", "DELETE FROM piece; COMMIT");
+        engine.defineEffect("Set", "SET REFERENTIAL_INTEGRITY FALSE");
+        ContextImage image = engine.start();
+        List<List<Object>> before = content(image);
+        rejected(() -> apply(image, "Truncate", Map.of()), "Truncate", "TRUNCATE", "INSERT, UPDATE, DELETE and MERGE");
+        rejected(() -> apply(image, "Create", Map.of()), "CREATE");
+        rejected(() -> apply(image, "Commit", Map.of()), "COMMIT");
+        rejected(() -> apply(image, "Set", Map.of()), "SET");
+        assertEquals(before, content(image));
+        assertSame(image, move(image, "zz", "a1"));
+    }
+
+    @Test
+    void execRejectsOtherStatements() {
+        rejected(() -> engine.exec("DELETE FROM piece; TRUNCATE TABLE piece", ParamSource.NONE), "TRUNCATE");
+        assertEquals(3, engine.start().tables().get("piece").rows().size());
+    }
+
+    @Test
+    void sessionExecRejectsOtherStatements() {
+        engine.defineEffect("Js", null);
+        ContextImage image = engine.start();
+        for (String statement : new String[]{"TRUNCATE TABLE piece", "CREATE TABLE t(id INT PRIMARY KEY)",
+                "COMMIT", "SET REFERENTIAL_INTEGRITY FALSE"}) {
+            rejected(() -> engine.applyEffect(image, "Js", ParamSource.NONE, session -> {
+                session.exec("DELETE FROM piece", ParamSource.NONE);
+                session.exec(statement, ParamSource.NONE);
+            }), SqlText.firstKeyword(statement));
+        }
+        assertEquals(3, content(image).size());
+    }
+
+    @Test
+    void effectThatChangesNothingReturnsTheSameImage() {
+        engine.defineEffect("Touch", "UPDATE piece SET cell = cell");
+        ContextImage image = engine.start();
+        assertSame(image, move(image, "zz", "a3"));
+        assertSame(image, apply(image, "Touch", Map.of()));
+    }
+
+    @Test
+    void equalContextsAreTheSameObject() {
+        ContextImage initial = engine.start();
+        ContextImage twiceMoved = move(move(initial, "a2", "a3"), "a3", "a2");
+        assertSame(initial, twiceMoved);
+    }
+
+    @Test
+    void jsBodyEffectRunsWithASession() {
+        engine.defineEffect("Promote", null);
+        ContextImage image = engine.start();
+        ContextImage promoted = engine.applyEffect(image, "Promote", ParamSource.NONE, session -> {
+            assertEquals(1, session.exec("UPDATE piece SET kind='Queen' WHERE id = :id", p -> "p1"));
+            assertEquals(List.of(List.of("Queen")),
+                    values(session.query("SELECT kind FROM piece WHERE id = 'p1'", ParamSource.NONE)));
+        });
+        assertEquals(List.of(List.of("Queen")), read(promoted, "SELECT kind FROM piece WHERE id = 'p1'"));
+    }
+
+    @Test
+    void sessionQueryOnlyReads() {
+        engine.defineEffect("Js", null);
+        ContextImage image = engine.start();
+        for (String sql : new String[]{"DELETE FROM piece", "SELECT 1; DELETE FROM piece",
+                "WITH x AS (SELECT 1) DELETE FROM piece"}) {
+            rejected(() -> engine.applyEffect(image, "Js", ParamSource.NONE,
+                    session -> session.query(sql, ParamSource.NONE)));
+        }
+        assertEquals(3, content(image).size());
+    }
+
+    @Test
+    void theEngineCannotBeReadWhileAnEffectRuns() {
+        engine.defineEffect("Js", null);
+        ContextImage image = engine.start();
+        rejected(() -> engine.applyEffect(image, "Js", ParamSource.NONE, session -> {
+            session.exec("DELETE FROM piece", ParamSource.NONE);
+            engine.select(image, "SELECT 1", ParamSource.NONE);
+        }), "Js", "while an effect runs");
+        assertEquals(3, content(image).size());
+    }
+
+    @Test
+    void sessionIsInvalidAfterTheEffect() {
+        engine.defineEffect("Js", null);
+        ContextImage image = engine.start();
+        List<ContextEngine.EffectSession> kept = new ArrayList<>();
+        engine.applyEffect(image, "Js", ParamSource.NONE, kept::add);
+        assertThrows(IllegalStateException.class, () -> kept.get(0).query("SELECT 1", ParamSource.NONE));
+        assertThrows(IllegalStateException.class, () -> kept.get(0).exec("DELETE FROM piece", ParamSource.NONE));
+    }
+
+    @Test
+    void identityIsThePrimaryKeyOfTheSourceTable() {
+        engine.defineQuery("WhitePawn", WHITE_PAWNS);
+        ContextImage image = engine.start();
+        QueryResult result = engine.results(image, "WhitePawn");
+        assertEquals(List.of(List.of("p1"), List.of("p2")), result.identities());
+        assertEquals(List.of("id"), result.keyColumns());
+        assertEquals(List.of("id", "kind", "color", "cell"), result.columns());
+        assertTrue(result.contains(List.of("p1")));
+        assertFalse(result.contains(List.of("k")));
+        assertArrayEquals(new Object[]{"p2", "Pawn", "white", "b2"}, result.row(List.of("p2")));
+        assertNull(result.row(List.of("k")));
+        assertSame(result, engine.results(image, "WhitePawn"));
+    }
+
+    @Test
+    void joinIdentityHasTheKeyOfEachSide() {
+        engine.defineQuery("Pair", PAIRS);
+        QueryResult result = engine.results(engine.start(), "Pair");
+        assertEquals(List.of("attacker", "king"), result.keyColumns());
+        assertEquals(List.of(List.of("p1", "k"), List.of("p2", "k")), result.identities());
+    }
+
+    @Test
+    void compositePrimaryKeyIsTheIdentity() {
+        seats();
+        engine.defineQuery("Seats", "SELECT * FROM seat");
+        QueryResult result = engine.results(engine.start(), "Seats");
+        assertEquals(List.of("room", "n"), result.keyColumns());
+        assertEquals(List.of(List.of("r", 1L), List.of("r", 2L)), result.identities());
+    }
+
+    private void seats() {
+        engine.schema("CREATE TABLE seat(room VARCHAR, n INT, PRIMARY KEY(room, n));"
+                + "INSERT INTO seat VALUES ('r', 2), ('r', 1)");
+    }
+
+    @Test
+    void computedColumnsAreAllowedNextToTheKey() {
+        engine.defineQuery("Upper", "SELECT id, UPPER(kind) AS k FROM piece");
+        assertEquals(List.of("id"), engine.results(engine.start(), "Upper").keyColumns());
+    }
+
+    @Test
+    void missingPrimaryKeyColumnIsRejected() {
+        engine.defineQuery("NoKey", "SELECT kind, color FROM piece");
+        rejected(engine::start, "NoKey", "piece", "'id'");
+        try (ContextEngine other = new ContextEngine()) {
+            other.schema("CREATE TABLE seat(room VARCHAR, n INT, PRIMARY KEY(room, n))");
+            other.defineQuery("NoNumber", "SELECT room FROM seat");
+            rejected(other::start, "NoNumber", "seat", "'n'");
+        }
+    }
+
+    @Test
+    void queryWithoutTableColumnsIsRejected() {
+        engine.defineQuery("Count", "SELECT COUNT(*) AS n FROM piece");
+        rejected(engine::start, "Count");
+    }
+
+    @Test
+    void duplicateColumnLabelIsRejected() {
+        engine.defineQuery("Dup", "SELECT * FROM piece a JOIN piece k ON a.color <> k.color");
+        rejected(engine::start, "Dup", "'id'");
+    }
+
+    @Test
+    void duplicateIdentityIsAnError() {
+        engine.populate("piece", List.of(piece("q", "Pawn", "black", "a7")));
+        engine.defineQuery("OneSide", "SELECT a.id AS attacker FROM piece a JOIN piece k ON a.color <> k.color");
+        rejected(engine::start, "OneSide", "same identity");
+        assertFalse(engine.isStarted());
+    }
+
+    @Test
+    void queryWithASqlErrorOrAParameterIsRejected() {
+        engine.defineQuery("Broken", "SELECT * FROM nosuch");
+        rejected(engine::start, "Broken", "nosuch");
+        try (ContextEngine other = new ContextEngine()) {
+            other.schema("CREATE TABLE t(id INT PRIMARY KEY)");
+            other.defineQuery("Param", "SELECT * FROM t WHERE id = :x");
+            rejected(other::start, "Param", ":x");
+        }
+    }
+
+    @Test
+    void changesReportAddedAndRemoved() {
+        engine.defineQuery("WhitePawn", WHITE_PAWNS);
+        engine.defineCbt("pawn", "WhitePawn", true);
+        engine.defineEffect("Capture", "DELETE FROM piece WHERE id = :id");
+        ContextImage image = engine.start();
+        ContextImage captured = apply(image, "Capture", Map.of("id", "p1"));
+        List<ContextEngine.QueryChange> changes = engine.changes(image, captured);
+        assertEquals(1, changes.size());
+        assertEquals("WhitePawn", changes.get(0).query);
+        assertEquals(List.of(List.of("p1")), changes.get(0).removed);
+        assertEquals(List.of(), changes.get(0).added);
+        ContextEngine.QueryChange back = engine.changes(captured, image).get(0);
+        assertEquals(List.of(List.of("p1")), back.added);
+        assertEquals(List.of(), back.removed);
+    }
+
+    @Test
+    void joinChangesWhenEitherSideChanges() {
+        engine.defineQuery("Pair", PAIRS);
+        engine.defineCbt("pair", "Pair", true);
+        engine.defineEffect("Capture", "DELETE FROM piece WHERE id = :id");
+        ContextImage image = engine.start();
+        List<ContextEngine.QueryChange> changes = engine.changes(image, apply(image, "Capture", Map.of("id", "k")));
+        assertEquals(2, changes.get(0).removed.size());
+    }
+
+    @Test
+    void queriesOnUnchangedTablesAreNotReported() {
+        engine.schema("CREATE TABLE room(id VARCHAR PRIMARY KEY); INSERT INTO room VALUES ('r1')");
+        engine.defineQuery("Rooms", "SELECT * FROM room");
+        engine.defineCbt("room", "Rooms", true);
+        engine.defineEffect("Capture", "DELETE FROM piece WHERE id = :id");
+        ContextImage image = engine.start();
+        ContextImage captured = apply(image, "Capture", Map.of("id", "p1"));
+        assertEquals(List.of(), engine.changes(image, captured));
+        assertSame(engine.results(image, "Rooms"), engine.results(captured, "Rooms"));
+    }
+
+    @Test
+    void queryWithoutCbtIsNotReported() {
+        engine.defineQuery("WhitePawn", WHITE_PAWNS);
+        ContextImage image = engine.start();
+        assertEquals(List.of(), engine.changes(image, move(image, "a2", "a3")));
+    }
+
+    @Test
+    void aQueryThroughAViewSeesChangesOfTheViewedTable() {
+        engine.schema("CREATE TABLE marker(cell VARCHAR PRIMARY KEY); CREATE VIEW target AS SELECT * FROM marker");
+        engine.defineQuery("OnTarget", "SELECT id FROM piece WHERE cell IN (SELECT cell FROM target)");
+        engine.defineCbt("onTarget", "OnTarget", true);
+        engine.defineEffect("Mark", "INSERT INTO marker VALUES ('a2')");
+        ContextImage image = engine.start();
+        ContextImage marked = apply(image, "Mark", Map.of());
+        assertEquals(List.of(List.of("p1")), engine.changes(image, marked).get(0).added);
+    }
+
+    @Test
+    void aQueryWithAUnicodeEscapedNameReadsAllTables() {
+        engine.defineQuery("Escaped", "SELECT * FROM U&\"pi\\0065ce\"");
+        engine.defineCbt("escaped", "Escaped", true);
+        engine.defineEffect("Capture", "DELETE FROM piece WHERE id = :id");
+        ContextImage image = engine.start();
+        ContextImage captured = apply(image, "Capture", Map.of("id", "p1"));
+        assertEquals(List.of(List.of("p1")), engine.changes(image, captured).get(0).removed);
+    }
+
+    @Test
+    void selectIsReadOnly() {
+        ContextImage image = engine.start();
+        for (String sql : new String[]{"DELETE FROM piece", "SELECT 1; DELETE FROM piece",
+                "WITH x AS (SELECT 1) DELETE FROM piece"}) {
+            rejected(() -> engine.select(image, sql, ParamSource.NONE));
+        }
+        // a select that changes data as it reads is undone
+        engine.select(image, "SELECT * FROM OLD TABLE (DELETE FROM piece)", ParamSource.NONE);
+        assertEquals(3, content(image).size());
+    }
+
+    @Test
+    void selectSeesTheRequestedImage() {
+        ContextImage i0 = engine.start();
+        ContextImage i1 = move(i0, "a2", "a3");
+        String sql = "SELECT cell FROM piece WHERE id = 'p1'";
+        assertEquals(List.of(List.of("a2")), read(i0, sql));
+        assertEquals(List.of(List.of("a3")), read(i1, sql));
+        assertEquals(List.of(List.of("a2")), read(i0, sql));
+    }
+
+    @Test
+    void definitionErrorsNameTheCulprit() {
+        engine.defineQuery("WhitePawn", WHITE_PAWNS);
+        engine.defineCbt("pawn", "WhitePawn", true);
+        rejected(() -> engine.defineCbt("x", "NoSuchQuery", true), "NoSuchQuery");
+        rejected(() -> engine.defineCbt("pawn", "WhitePawn", false), "pawn");
+        rejected(() -> engine.defineEffect("Move", "DELETE FROM piece"), "Move");
+        rejected(() -> engine.populate("nosuch", List.of(Map.of("id", "x"))), "nosuch");
+        rejected(() -> engine.defineQuery("WhitePawn", WHITE_PAWNS), "WhitePawn");
+        rejected(() -> engine.defineQuery("Write", "DELETE FROM piece"), "Write");
+        rejected(() -> engine.schema("CREATE TABLE tag(name VARCHAR)"), "tag");
+    }
+
+    @Test
+    void theDefinitionsCanBeAskedFor() {
+        engine.defineQuery("WhitePawn", WHITE_PAWNS);
+        engine.defineCbt("pawn", "WhitePawn", false);
+        assertTrue(engine.hasEffect("Move"));
+        assertFalse(engine.hasEffect("Other"));
+        assertTrue(engine.isQuery("WhitePawn"));
+        assertFalse(engine.isQuery("Other"));
+        ContextEngine.CbtDef cbt = engine.cbts().iterator().next();
+        assertEquals("pawn", cbt.name);
+        assertEquals("WhitePawn", cbt.query);
+        assertFalse(cbt.endWithContext);
+        assertEquals(1, engine.cbtsOf("WhitePawn").size());
+        assertTrue(engine.cbtsOf("Other").isEmpty());
+    }
+
+    @Test
+    void adoptReturnsTheCanonicalInstance() throws IOException, ClassNotFoundException {
+        ContextImage image = engine.start();
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (ObjectOutputStream out = new ObjectOutputStream(bytes)) {
+            out.writeObject(image);
+        }
+        ContextImage copy;
+        try (ObjectInputStream in = new ObjectInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {
+            copy = (ContextImage) in.readObject();
+        }
+        assertNotSame(image, copy);
+        assertSame(image, engine.adopt(copy));
+        assertSame(image, engine.byId(engine.idOf(image)));
+    }
+
+    @Test
+    void portableSnapshotsIsOffByDefault() {
+        assertFalse(engine.isPortableSnapshots());
+        engine.setPortableSnapshots(true);
+        assertTrue(engine.isPortableSnapshots());
+    }
+
+    @Test
+    void closedEngineRejectsEverything() {
+        engine.defineQuery("WhitePawn", WHITE_PAWNS);
+        ContextImage image = engine.start();
+        engine.close();
+        engine.close();
+        List<Executable> uses = List.of(
+                () -> engine.schema("CREATE TABLE t(id INT PRIMARY KEY)"),
+                () -> engine.populate("piece", List.of()),
+                () -> engine.exec("DELETE FROM piece", ParamSource.NONE),
+                () -> engine.defineQuery("q", "SELECT * FROM piece"),
+                () -> engine.defineEffect("e", "DELETE FROM piece"),
+                () -> engine.defineCbt("c", "WhitePawn", true),
+                engine::start,
+                engine::isStarted,
+                () -> engine.hasEffect("Move"),
+                () -> engine.isQuery("WhitePawn"),
+                engine::cbts,
+                () -> engine.cbtsOf("WhitePawn"),
+                () -> move(image, "a2", "a3"),
+                () -> engine.results(image, "WhitePawn"),
+                () -> engine.select(image, "SELECT 1", ParamSource.NONE),
+                () -> engine.changes(image, image),
+                () -> engine.adopt(image),
+                () -> engine.idOf(image),
+                () -> engine.byId(0),
+                () -> engine.setPortableSnapshots(true),
+                engine::isPortableSnapshots);
+        uses.forEach(use -> assertThrows(IllegalStateException.class, use));
+    }
+}
