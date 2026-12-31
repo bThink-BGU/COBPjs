@@ -12,7 +12,8 @@ import java.util.List;
 
 /**
  * The row a live copy is given. It stands for one result of a query: it holds the result's identity, and
- * reads the other columns from the context of whoever asks, so it always shows the current values.
+ * reads the other columns from the context of whoever asks, so it always shows the current values. While an
+ * effect is applied, those are the values from before the effect.
  * <p>
  * It is part of states that BPjs copies and compares, so it holds no context and no engine. It finds the
  * engine of the reading b-program through its parent scope.
@@ -79,15 +80,10 @@ final class SeedRow extends ContextRow {
         if (key >= 0) {
             return SqlValues.toJs(keyValues[key]);
         }
-        if (!ContextAccess.hasImage()) {
-            // JS looks up names like these on any object, for instance when it serializes one
-            if (name.equals("toJSON") || ScriptableObject.hasProperty(getPrototype(), name)) {
-                return Scriptable.NOT_FOUND;
-            }
-            if (ContextAccess.currentEffectSession() != null) {
-                throw ScriptRuntime.constructError("Error", "Column '" + name + "' of a seed cannot be read in an"
-                        + " effect, which has only the seed's key columns. Use db.query.");
-            }
+        // JS looks up names like these on any object, also on threads that have no context to read
+        if (!ContextAccess.hasImage()
+                && (name.equals("toJSON") || ScriptableObject.hasProperty(getPrototype(), name))) {
+            return Scriptable.NOT_FOUND;
         }
         ContextEngine engine = engine();
         int column = columns(engine).indexOf(name);

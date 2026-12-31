@@ -321,29 +321,43 @@ class LiveCopiesTest {
                         "sync({request: Event('enter', {room: 'r1'})})")));
     }
 
+    /** The event after trigger is expected: a b-thread blocking 'end' holds it back until it speaks. */
+    private static String nextAfter(String trigger, String expected) {
+        return bthread("monitor",
+                "sync({waitFor: named('" + trigger + "')})",
+                "var next = sync({waitFor: bp.all})",
+                "bp.ASSERT(next.name == '" + expected + "', 'after " + trigger + ": ' + next.name)");
+    }
+
     @Test
     void keepAliveCopySurvivesAndSeesOnlyItsKey() {
-        assertEquals(List.of("leave", "r1 false threw"), runWithDal(
+        String[] behaviour = {
                 keptAliveCbt("light", "Occupied",
-                        "sync({waitFor: named('leave')})",
-                        "let t = ''",
+                        "sync({waitFor: named('leave'), block: Event('end')})",
+                        "var t = ''",
                         "try { room.kind } catch (e) { t = 'threw' }",
-                        "sync({request: Event(room.id + ' ' + ctx.isActive(room) + ' ' + t)})"),
-                bthread("env", LEAVE_R1)));
+                        "bp.ASSERT(!ctx.isActive(room) && t == 'threw', 'departed: ' + t)",
+                        "sync({request: Event(room.id + ' ' + ctx.isActive(room) + ' ' + t), block: Event('end')})"),
+                bthread("env", LEAVE_R1, "sync({request: Event('end')})"),
+                nextAfter("leave", "r1 false threw")};
+
+        assertEquals(List.of("leave", "r1 false threw", "end"), runWithDal(behaviour));
+        assertVerifies(withDal(behaviour));
     }
 
     @Test
     void secondCopyStartsNextToAKeptAliveOne() {
-        BProgram bprog = withDal(
+        String[] behaviour = {
                 keptAliveCbt("light", "Occupied",
-                        "sync({request: Event('on ' + room.id)})",
+                        "sync({request: Event('on ' + room.id), block: Event('end')})",
                         "sync({waitFor: Event('never')})"),
                 bthread("env",
                         "sync({waitFor: Event('on r1')})",
                         LEAVE_R1,
                         "sync({request: Event('enter', {room: 'r1'})})",
-                        "sync({waitFor: Event('on r1')})",
-                        "sync({request: Event('end')})"));
+                        "sync({request: Event('end')})"),
+                nextAfter("enter", "on r1")};
+        BProgram bprog = withDal(behaviour);
         NameRecorder recorder = bprog.setEventSelectionStrategy(new NameRecorder());
 
         assertEquals(List.of("on r1", "leave", "enter", "on r1", "end"), run(bprog));
@@ -351,8 +365,122 @@ class LiveCopiesTest {
         List<String> copies = recorder.liveCopiesAt("end");
         assertTrue(copies.size() == 1 || copies.size() == 2, copies.toString());
         copies.forEach(name -> assertEquals("Live copy: light [r1]", name));
+        assertVerifies(withDal(behaviour));
     }
 
+    // --- forks
+
+    /** Forks into a copy, a child and a child of the child, which all end up in the same code. */
+    private static final String THREE_WAYS = String.join("\n",
+            "var who = 'copy'",
+            "if (bp.fork() === 1) {",
+            "    who = 'child'",
+            "    if (bp.fork() === 1) who = 'grandchild'",
+            "}",
+            "bp.setInterruptHandler(function () {",
+            "    const me = who",
+            "    bthread('report ' + me, function () { sync({request: Event(me + ' ended')}) })",
+            "})",
+            "sync({waitFor: named('leave')})",
+            "sync({request: Event(who + ' resumed'), block: Event('end')})");
+
+    /** Two ways: a copy and its fork, which both survive the leave and speak before 'end'. */
+    private static final String TWO_WAYS = String.join("\n",
+            "var who = 'copy'",
+            "if (bp.fork() === 1) who = 'child'",
+            "sync({waitFor: named('leave'), block: Event('end')})",
+            "sync({request: Event(who + ' resumed'), block: Event('end')})");
+
+    private static final String BOTH_RESUMED_BEFORE_END = bthread("monitor",
+            "var resumed = 0",
+            "var next",
+            "while (true) {",
+            "    next = sync({waitFor: bp.all})",
+            "    if (next.name.endsWith(' resumed')) resumed++",
+            "    if (next.name == 'end') bp.ASSERT(resumed == 2, 'resumed: ' + resumed)",
+            "}");
+
+    private static final String NONE_RESUMED = bthread("monitor",
+            "sync({waitFor: bp.EventSet('', function (e) { return e.name.endsWith(' resumed') })})",
+            "bp.ASSERT(false, 'a removed b-thread was resumed')");
+
+    private static List<String> sorted(List<String> trace) {
+        return trace.stream().sorted().collect(Collectors.toList());
+    }
+
+    @Test
+    void forksOfALiveCopyAndTheirForksEndWithIt() {
+        String[] behaviour = {cbt("light", "Occupied", THREE_WAYS), bthread("env", LEAVE_R1), NONE_RESUMED};
+
+        List<String> trace = runWithDal(behaviour);
+
+        assertEquals("leave", trace.get(0));
+        assertEquals(List.of("child ended", "copy ended", "grandchild ended"), sorted(trace.subList(1, trace.size())));
+        assertVerifies(withDal(behaviour));
+    }
+
+    @Test
+    void forksOfAKeptAliveCopySurviveWithIt() {
+        String[] behaviour = {
+                keptAliveCbt("light", "Occupied", TWO_WAYS),
+                bthread("env", LEAVE_R1, "sync({request: Event('end')})"),
+                BOTH_RESUMED_BEFORE_END};
+
+        List<String> trace = runWithDal(behaviour);
+
+        assertEquals(List.of("child resumed", "copy resumed", "end", "leave"), sorted(trace));
+        assertEquals("end", trace.get(3));
+        assertVerifies(withDal(behaviour));
+    }
+
+    @Test
+    void forksOfARegularBThreadSurviveContextChanges() {
+        String[] behaviour = {
+                cbt("light", "Occupied", "sync({waitFor: Event('never')})"),
+                bthread("regular", TWO_WAYS),
+                bthread("env", LEAVE_R1, "sync({request: Event('end')})"),
+                BOTH_RESUMED_BEFORE_END};
+
+        List<String> trace = runWithDal(behaviour);
+
+        assertEquals(List.of("child resumed", "copy resumed", "end", "leave"), sorted(trace));
+        assertEquals("end", trace.get(3));
+        assertVerifies(withDal(behaviour));
+    }
+
+    // --- names
+
+    @Test
+    void contextualBThreadsWithSimilarNamesDoNotEndEachOther() {
+        String[] behaviour = {
+                "ctx.schema('CREATE TABLE one(id VARCHAR PRIMARY KEY); CREATE TABLE two(id VARCHAR PRIMARY KEY)')",
+                "ctx.populate('one', [{id: 'b [c'}])",
+                "ctx.populate('two', [{id: 'c'}])",
+                "ctx.query('One', 'SELECT * FROM one')",
+                "ctx.query('Two', 'SELECT * FROM two')",
+                "ctx.effect('drop', 'DELETE FROM one')",
+                cbt("a", "One",
+                        "sync({waitFor: named('drop')})",
+                        "sync({request: Event('first resumed')})"),
+                cbt("a [b", "Two",
+                        "sync({waitFor: named('drop'), block: Event('end')})",
+                        "sync({request: Event('second alive'), block: Event('end')})"),
+                bthread("env",
+                        "sync({request: Event('drop', {})})",
+                        "sync({request: Event('end')})"),
+                nextAfter("drop", "second alive")};
+
+        assertEquals(List.of("drop", "second alive", "end"), runWithDal(behaviour));
+        assertVerifies(withDal(behaviour));
+    }
+
+    @Test
+    void liveCopyNamesEscapeWhatSeparatesTheirParts() {
+        assertEquals("Live copy: a [b \\[c]", ContextHook.liveCopyName("a", List.of("b [c")));
+        assertEquals("Live copy: a \\[b [c]", ContextHook.liveCopyName("a [b", List.of("c")));
+        assertEquals("Live copy: a\\\\b] [1,2]", ContextHook.liveCopyName("a\\b]", List.of(1L, 2L)));
+        assertEquals("Live copy: light [r1]", ContextHook.liveCopyName("light", List.of("r1")));
+    }
     @Test
     void joinQuerySpawnsPerPairAndEndsWhenEitherSideLeaves() {
         BProgram bprog = withDal(
@@ -450,14 +578,19 @@ class LiveCopiesTest {
 
     @Test
     void frozenCopyKeepsItsValues() {
-        assertEquals(List.of("rename", "office>lab true"), runWithDal(
+        String[] behaviour = {
                 cbt("light", "Occupied",
                         "const old = ctx.freeze(room)",
                         "sync({waitFor: named('rename')})",
+                        "bp.ASSERT(old.kind == 'office' && room.kind == 'lab', old.kind + '>' + room.kind)",
+                        "sync({waitFor: Event('tick')})",
+                        "bp.ASSERT(old.kind == 'office' && room.kind == 'lab', 'later ' + old.kind)",
                         "sync({request: Event(old.kind + '>' + room.kind + ' ' + (ctx.freeze(old) === old))})"),
-                bthread("env", RENAME_R1)));
-    }
+                bthread("env", RENAME_R1, "sync({request: Event('tick')})")};
 
+        assertEquals(List.of("rename", "tick", "office>lab true"), runWithDal(behaviour));
+        assertVerifies(withDal(behaviour));
+    }
     @Test
     void frozenCopyIsReadOnly() {
         assertEquals(List.of("threw"), runWithDal(
@@ -538,19 +671,136 @@ class LiveCopiesTest {
                         "sync({request: Event('n=' + ctx.runQuery('Occupied').length)})")));
     }
 
-    @Test
-    void aFunctionEffectSeesTheKeyOfASeedAndIsToldToQueryTheRest() {
-        assertEquals(List.of("check"), runWithDal(
-                "ctx.effect('check', function (db, e) {",
-                "    bp.ASSERT(e.data.id === 'r1', 'key')",
-                "    bp.ASSERT(JSON.stringify(e.data) === '{\"id\":\"r1\"}', JSON.stringify(e.data))",
-                "    try { e.data.kind; bp.ASSERT(false, 'read') } catch (x) {",
-                "        bp.ASSERT(x.message.includes('db.query'), x.message)",
-                "    }",
-                "})",
-                cbt("light", "Occupied", "sync({request: Event('check', room)})")));
+    /** Runs and verifies a program whose effects assert what they read; 'end' shows that they passed. */
+    private static void assertEffectPasses(List<String> events, String... behaviour) {
+        assertEquals(events, runWithDal(behaviour));
+        assertVerifies(withDal(behaviour));
     }
 
+    /** Kept alive, so that it requests 'end' also after an effect that takes its result away. */
+    private static String requestThenEnd(String event) {
+        return keptAliveCbt("light", "Occupied",
+                "sync({request: " + event + "})",
+                "sync({request: Event('end')})");
+    }
+
+    @Test
+    void aFunctionEffectSeesTheValuesASeedHadBeforeIt() {
+        assertEffectPasses(List.of("check", "end"),
+                "ctx.effect('check', function (db, e) {",
+                "    bp.ASSERT(e.data.kind == 'office', 'before ' + e.data.kind)",
+                "    db.exec(\"UPDATE room SET kind = 'lab' WHERE id = :id\", e.data)",
+                "    bp.ASSERT(e.data.kind == 'office', 'seed after ' + e.data.kind)",
+                "    const sql = 'SELECT kind FROM room WHERE id = :id'",
+                "    bp.ASSERT(db.query(sql, e.data)[0].kind == 'lab', 'db.query')",
+                "    bp.ASSERT(ctx.runQuery(sql, e.data)[0].kind == 'lab', 'ctx.runQuery')",
+                "})",
+                requestThenEnd("Event('check', room)"));
+    }
+
+    @Test
+    void aFunctionEffectReadsASeedNestedInTheEventData() {
+        assertEffectPasses(List.of("check", "end"),
+                "ctx.effect('check', function (db, e) {",
+                "    bp.ASSERT(e.data.piece.kind == 'office', 'nested')",
+                "})",
+                requestThenEnd("Event('check', {piece: room})"));
+    }
+
+    @Test
+    void isActiveAndFreezeWorkInAFunctionEffect() {
+        assertEffectPasses(List.of("check", "end"),
+                "ctx.effect('check', function (db, e) {",
+                "    bp.ASSERT(ctx.isActive(e.data), 'active before')",
+                "    const frozen = ctx.freeze(e.data)",
+                "    db.exec(\"UPDATE room SET kind = 'lab', occupied = FALSE WHERE id = :id\", e.data)",
+                "    bp.ASSERT(ctx.isActive(e.data), 'active after')",
+                "    bp.ASSERT(frozen.kind == 'office' && ctx.freeze(e.data).kind == 'office', 'frozen')",
+                "})",
+                requestThenEnd("Event('check', room)"));
+    }
+
+    @Test
+    void jsonOfASeedInAnEffectShowsAllItsColumns() {
+        assertEffectPasses(List.of("check", "end"),
+                "ctx.effect('check', function (db, e) {",
+                "    const json = JSON.stringify(e.data)",
+                "    bp.ASSERT(json == '{\"id\":\"r1\",\"kind\":\"office\",\"occupied\":true}', json)",
+                "})",
+                requestThenEnd("Event('check', room)"));
+    }
+
+    /** Copies r1's kind to r2 and then says what r2 has. */
+    private static String[] copyingKind(String effect, String event) {
+        return new String[]{
+                effect,
+                cbt("light", "Occupied",
+                        "sync({request: " + event + "})",
+                        "sync({request: Event(ctx.runQuery(\"SELECT kind FROM room WHERE id = 'r2'\")[0].kind)})")};
+    }
+
+    @Test
+    void aSqlEffectTakesANonKeyColumnOfASeedAsAParameter() {
+        assertEffectPasses(List.of("copy", "office"), copyingKind(
+                "ctx.effect('copy', \"UPDATE room SET kind = :kind WHERE id = 'r2'\")",
+                "Event('copy', room)"));
+    }
+
+    @Test
+    void aSqlEffectTakesAColumnOfANestedSeedAsAParameter() {
+        assertEffectPasses(List.of("promote", "office"), copyingKind(
+                "ctx.effect('promote', \"UPDATE room SET kind = :worker.kind WHERE id = 'r2'\")",
+                "Event('promote', {worker: room})"));
+    }
+
+    @Test
+    void dbCallsOfAFunctionEffectTakeColumnsOfASeedAsParameters() {
+        assertEffectPasses(List.of("copy", "office"), copyingKind(
+                "ctx.effect('copy', function (db, e) {"
+                        + " db.exec(\"UPDATE room SET kind = :kind WHERE id = 'r2'\", e.data) })",
+                "Event('copy', room)"));
+    }
+
+    /** A live copy kept after its result left, which then passes its seed to the event's effect. */
+    private static String[] departedSeedIn(String effect) {
+        return new String[]{
+                effect,
+                keptAliveCbt("light", "Occupied",
+                        "sync({waitFor: named('leave')})",
+                        "sync({request: Event('use', room)})",
+                        "sync({request: Event('end')})"),
+                bthread("env", LEAVE_R1)};
+    }
+
+    private static void assertDepartedSeedFailsTheEffect(String effect) {
+        String[] behaviour = departedSeedIn(effect);
+        String expected = "The result [r1] of query 'Occupied' is no longer in the context";
+
+        Exception error = TestSupport.runToError(withDal(behaviour));
+        assertTrue(error.getMessage().contains("Effect of event 'use' failed"), error.getMessage());
+        assertTrue(error.getMessage().contains(expected), error.getMessage());
+
+        VerificationResult result = verify(withDal(behaviour));
+        assertTrue(result.isViolationFound());
+        String description = result.getViolation().orElseThrow().describe();
+        assertTrue(description.contains(expected), description);
+    }
+
+    @Test
+    void aDepartedSeedFailsAFunctionEffectThatReadsItsColumns() {
+        assertDepartedSeedFailsTheEffect("ctx.effect('use', function (db, e) { e.data.kind })");
+    }
+
+    @Test
+    void aDepartedSeedFailsASqlEffectThatReadsItsColumns() {
+        assertDepartedSeedFailsTheEffect("ctx.effect('use', \"UPDATE room SET kind = :kind WHERE id = 'r2'\")");
+    }
+
+    @Test
+    void aDepartedSeedIsNotActiveInAnEffect() {
+        assertEffectPasses(List.of("leave", "use", "end"), departedSeedIn(
+                "ctx.effect('use', function (db, e) { bp.ASSERT(!ctx.isActive(e.data) && e.data.id == 'r1', 'departed') })"));
+    }
     @Test
     void seedsOfDifferentQueriesTellStatesApart() throws Exception {
         BProgram bprog = withDal(
@@ -611,8 +861,16 @@ class LiveCopiesTest {
                         "}")));
 
         assertFalse(result.isViolationFound(), () -> result.getViolation().orElseThrow().describe());
-        assertTrue(result.getScannedStatesCount() > 3 && result.getScannedStatesCount() < 20,
-                "states: " + result.getScannedStatesCount());
+        // One event can be selected in each state. The states are:
+        // 0: at the start: watch waits for a rename, env requests 'lab', and neither holds an event or a seed
+        // 1: after rename lab: watch requests pick, env waits for it, and still holds no seed
+        // 2: after pick: watch waits, holding the lab rename; env requests 'office', holding the seed
+        // 3: after rename office: watch requests pick; env waits for it
+        // 4: after pick: watch waits, holding the office rename; env requests 'lab'
+        // 5: after rename lab: as state 1, but env holds the seed
+        // The pick after state 5 leads back to state 2, since equal seeds make equal states.
+        assertEquals(6, result.getScannedStatesCount(), "states");
+        assertEquals(6, result.getScannedEdgesCount(), "edges");
     }
 
     @Test

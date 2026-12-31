@@ -13,6 +13,7 @@ import org.mozilla.javascript.ScriptableObject;
 
 import java.util.List;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -20,6 +21,9 @@ import java.util.stream.Collectors;
  * copy of each contextual b-thread for every result of its query.
  */
 final class ContextHook implements SyncSnapshotHook {
+
+    /** BPjs names the fork of a b-thread f, a number, $ and the name of the forking b-thread. */
+    private static final Pattern FORK_PREFIXES = Pattern.compile("^(?:f\\d+\\$)+");
 
     private final ContextEngine engine;
 
@@ -69,7 +73,7 @@ final class ContextHook implements SyncSnapshotHook {
                 .collect(Collectors.toSet());
         // collected first, since the snapshots are a view that removal changes
         List<BThreadSyncSnapshot> departed = hc.getBThreadSnapshots().stream()
-                .filter(bthread -> names.contains(bthread.getName()))
+                .filter(bthread -> names.contains(FORK_PREFIXES.matcher(bthread.getName()).replaceFirst("")))
                 .collect(Collectors.toList());
         departed.forEach(hc::removeBThread);
     }
@@ -87,23 +91,27 @@ final class ContextHook implements SyncSnapshotHook {
     }
 
     /**
-     * The name of the live copy of a contextual b-thread for one result. Live copies are removed by name,
-     * so different identities give different names.
+     * The name of the live copy of a contextual b-thread for one result: the contextual b-thread's name and
+     * the identity values. Live copies are removed by name, so no two of them, of the same contextual
+     * b-thread or of different ones, get the same name: a backslash is written twice and {@code [} after a
+     * backslash, and in identity values so is a comma. SQL NULL is written {@code \N}, unlike any string.
      */
     static String liveCopyName(String cbtName, List<Object> identity) {
-        return "Live copy: " + cbtName + " ["
-                + identity.stream().map(ContextHook::inName).collect(Collectors.joining(",")) + "]";
+        return "Live copy: " + escaped(cbtName) + " [" + identity.stream()
+                .map(value -> value == null ? "\\N" : escaped(value.toString()).replace(",", "\\,"))
+                .collect(Collectors.joining(",")) + "]";
     }
 
-    /** A backslash is written twice and a comma after a backslash; SQL NULL differs from every string. */
-    private static String inName(Object value) {
-        return value == null ? "\\N" : value.toString().replace("\\", "\\\\").replace(",", "\\,");
+    private static String escaped(String text) {
+        return text.replace("\\", "\\\\").replace("[", "\\[");
     }
 
     private ContextImage applyEffect(ContextImage image, BEvent selected, Scriptable globalScope) {
         try {
-            return engine.applyEffect(image, selected.getName(), ContextJsProxy.params(selected.getData()),
-                    session -> ContextAccess.duringEffect(session, () -> callJs(session, selected, globalScope)));
+            // seeds in the event data show the image before the effect, which the engine has the results of
+            return ContextAccess.applyingEffectTo(image, () -> engine.applyEffect(image, selected.getName(),
+                    ContextJsProxy.params(selected.getData()),
+                    session -> ContextAccess.duringEffect(session, () -> callJs(session, selected, globalScope))));
         } catch (BPjsRuntimeException e) {
             // a failed bp.ASSERT is a violation of the program's requirements, not an error in the effect
             for (Throwable cause = e.getCause(); cause != null; cause = cause.getCause()) {
