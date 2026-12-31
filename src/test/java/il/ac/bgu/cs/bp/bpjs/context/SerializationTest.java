@@ -210,6 +210,22 @@ class SerializationTest {
         assertTrue(error.getMessage().contains("setPortableSnapshots"), error::getMessage);
     }
 
+    @Test
+    void continuingASnapshotBeforeStartingTheReaderSaysWhatToDo() throws Exception {
+        BProgram writer = program(DAL, LIGHT);
+        engine(writer).setPortableSnapshots(true);
+        byte[] bytes = new BProgramIO(writer).serialize(start(writer));
+        BProgram reader = program(DAL, LIGHT);
+        reader.setup();
+        BProgramSyncSnapshot read = readBack(reader, bytes);
+
+        IllegalStateException error =
+                assertThrows(IllegalStateException.class, () -> trigger(read, "rename"));
+
+        assertTrue(error.getMessage().contains("snapshot") && error.getMessage().contains("start"),
+                error::getMessage);
+    }
+
     private static BProgram withOtherRows(int count) {
         return program(DAL, String.join("\n",
                 "ctx.schema('CREATE TABLE other(id INT PRIMARY KEY, v VARCHAR)')",

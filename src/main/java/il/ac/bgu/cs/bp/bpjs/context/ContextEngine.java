@@ -106,6 +106,10 @@ public final class ContextEngine implements AutoCloseable {
     /** The image the database holds; null if unknown. */
     private ContextImage loaded;
     private boolean effectRunning;
+    /** Whether the running effect is SQL statements rather than a JS function. */
+    private boolean sqlEffectRunning;
+    /** A read that was refused while the running SQL effect was applied; it fails the effect. */
+    private BPjsRuntimeException refusedRead;
     private boolean portableSnapshots;
     private boolean closed;
 
@@ -432,17 +436,33 @@ public final class ContextEngine implements AutoCloseable {
 
     private void checkStarted() {
         if (initial == null) {
-            throw new IllegalStateException("The context engine was not started");
+            throw new IllegalStateException("The context engine was not started. A b-program that continues a"
+                    + " snapshot which another b-program wrote must be started first: setup().start(...)");
         }
     }
 
     /** Loading another image, or reading, would interfere with the transaction of a running effect. */
     private void checkStartedAndIdle() {
         checkStarted();
+        if (sqlEffectRunning) {
+            refuseReadInSqlEffect();
+        }
         if (effectRunning) {
             throw new BPjsRuntimeException("The engine cannot read the database while an effect runs;"
                     + " use the effect's db object");
         }
+    }
+
+    /**
+     * Fails a read made by JS code that runs while an SQL effect is applied, such as a getter of the event
+     * data, and the effect with it, even if the code catches the error.
+     */
+    void refuseReadInSqlEffect() {
+        locked(() -> {
+            refusedRead = new BPjsRuntimeException("The context cannot be read while an SQL effect is applied;"
+                    + " use a function effect to read");
+            throw refusedRead;
+        });
     }
 
     /** Runs a definition in a transaction of its own, and remembers if it failed. */
@@ -536,9 +556,14 @@ public final class ContextEngine implements AutoCloseable {
     private void runEffect(String sql, ParamSource eventData, EffectBody jsBody) {
         // for SQL effects too: reading their parameters can run JS code of the event data
         effectRunning = true;
+        sqlEffectRunning = sql != null;
+        refusedRead = null;
         try {
             if (sql != null) {
                 change(sql, eventData);
+                if (refusedRead != null) {
+                    throw refusedRead;
+                }
                 return;
             }
             Session session = new Session();
@@ -550,6 +575,7 @@ public final class ContextEngine implements AutoCloseable {
             }
         } finally {
             effectRunning = false;
+            sqlEffectRunning = false;
         }
     }
 

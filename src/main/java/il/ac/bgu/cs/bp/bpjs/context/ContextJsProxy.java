@@ -77,6 +77,10 @@ public final class ContextJsProxy {
     }
 
     public Object runQuery(String nameOrSql, Object jsParamsOrNull) {
+        // refused even if the result is cached, which depends on what was read before
+        if (ContextAccess.isApplyingSqlEffect()) {
+            engine.refuseReadInSqlEffect();
+        }
         if (jsParamsOrNull != null && engine.isQuery(nameOrSql)) {
             throw new BPjsRuntimeException("ctx.runQuery: named queries take no parameters, but some were given"
                     + " for query '" + nameOrSql + "'");

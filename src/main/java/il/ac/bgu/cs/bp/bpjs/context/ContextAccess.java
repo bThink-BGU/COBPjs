@@ -52,6 +52,11 @@ final class ContextAccess {
         return EFFECT_SESSION.get();
     }
 
+    /** Whether an SQL effect is being applied on this thread: an effect that has no session. */
+    static boolean isApplyingSqlEffect() {
+        return EFFECT_IMAGE.get() != null && EFFECT_SESSION.get() == null;
+    }
+
     /** Whether currentImage() would give an image. */
     static boolean hasImage() {
         return REMOVAL_IMAGE.get() != null || EFFECT_IMAGE.get() != null

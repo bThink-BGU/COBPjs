@@ -71,7 +71,7 @@ class VerificationTest {
                 "ctx.effect('setB', \"UPDATE t SET v = 'b'\")",
                 "bthread('bt', function () {",
                 // ==, since e.name is a Java string, which is never === a JS one
-            "  const e = sync({request: [Event('setA'), Event('setB')]})",
+                "  const e = sync({request: [Event('setA'), Event('setB')]})",
                 "  const v = ctx.runQuery('SELECT v FROM t')[0].v",
                 "  bp.ASSERT(v === (e.name == 'setA' ? 'a' : 'b'), 'saw ' + v + ' after ' + e.name)",
                 "})"));
@@ -186,7 +186,7 @@ class VerificationTest {
 
         Exception error = TestSupport.runToError(bprog);
 
-        assertTrue(error.getMessage().contains("cannot read the database while an effect runs"),
+        assertTrue(error.getMessage().contains("cannot be read while an SQL effect is applied"),
                 error::getMessage);
         ContextEngine engine = ContextBProgram.engineOf(bprog);
         ContextImage image = (ContextImage) recorder.snapshots().get(0).getDataStore()
@@ -201,7 +201,92 @@ class VerificationTest {
 
         assertTrue(result.isViolationFound(), "a violation was expected");
         String description = result.getViolation().orElseThrow().describe();
-        assertTrue(description.contains("cannot read the database while an effect runs"), description);
+        assertTrue(description.contains("cannot be read while an SQL effect is applied"), description);
+    }
+
+    /** A table with one row, a query of it that no contextual b-thread is bound to, and a two-column effect. */
+    private static final String WRITABLE = String.join("\n",
+            "ctx.schema('CREATE TABLE t(id INT PRIMARY KEY, v VARCHAR, w VARCHAR)')",
+            "ctx.populate('t', [{id: 1, v: 'old', w: 'old'}])",
+            "ctx.query('Q', 'SELECT * FROM t')",
+            "ctx.effect('write', \"UPDATE t SET v = 'new'; UPDATE t SET w = :second\")",
+            // event data whose parameter :second is computed by JS code while the effect is applied
+            "function computed(get) { return Object.defineProperty({}, 'second', {get: get}) }");
+
+    private static void assertReadRefused(String... behaviour) {
+        String source = String.join("\n", behaviour);
+        String refusal = "cannot be read while an SQL effect is applied; use a function effect";
+
+        Exception error = TestSupport.runToError(program(WRITABLE, source));
+        assertTrue(error.getMessage().contains(refusal), error::getMessage);
+        assertFalse(error.getMessage().contains("db object"), error::getMessage);
+
+        VerificationResult result = verify(program(WRITABLE, source));
+        assertTrue(result.isViolationFound(), "a violation was expected");
+        String description = result.getViolation().orElseThrow().describe();
+        assertTrue(description.contains(refusal), description);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Q", "SELECT v FROM t"})
+    void sqlEffectCannotReadWhatIsNotCached(String read) {
+        assertReadRefused(
+                "bthread('bt', function () {",
+                "  sync({request: Event('write', computed(function () { ctx.runQuery('" + read + "'); return 'x' }))})",
+                "})");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Q", "SELECT v FROM t"})
+    void sqlEffectCannotReadWhatIsCached(String read) {
+        assertReadRefused(
+                "bthread('bt', function () {",
+                "  ctx.runQuery('" + read + "')",
+                "  sync({request: Event('write', computed(function () { ctx.runQuery('" + read + "'); return 'x' }))})",
+                "})");
+    }
+
+    @Test
+    void sqlEffectFailsEvenIfTheRefusalIsCaught() {
+        assertReadRefused(
+                "bthread('bt', function () {",
+                "  sync({request: Event('write', computed(function () {",
+                "    try { ctx.runQuery('Q') } catch (e) {}",
+                "    return 'x'",
+                "  }))})",
+                "})");
+    }
+
+    /** Only one of the two branches reads the query, and they are explored in a random order. */
+    @Test
+    void theVerdictDoesNotDependOnWhatAnotherBranchRead() {
+        for (int i = 0; i < 30; i++) {
+            VerificationResult result = verify(program(WRITABLE,
+                    "bthread('bt', function () {",
+                    "  const e = sync({request: [Event('read'), Event('skip')]})",
+                    "  if (e.name == 'read') ctx.runQuery('Q')",
+                    "  sync({request: Event('write', computed(function () { ctx.runQuery('Q'); return 'x' }))})",
+                    "})"));
+
+            assertTrue(result.isViolationFound(), "no violation in verification number " + i);
+            TestSupport.closeEngines();
+        }
+    }
+
+    @Test
+    void sqlEffectCanReadSeeds() {
+        String source = String.join("\n",
+                "ctx.bthread('writer', 'Q', function (row) {",
+                "  sync({request: Event('write', computed(function () {",
+                "    return [row.v, ctx.isActive(row), ctx.freeze(row).v, JSON.parse(JSON.stringify(row)).w].join(' ')",
+                "  }))})",
+                "  const w = ctx.runQuery('Q')[0].w",
+                "  bp.ASSERT(w == 'old true old old', w)",
+                "  sync({request: Event('written')})",
+                "})");
+
+        assertEquals(List.of("write", "written"), run(program(WRITABLE, source)));
+        verifyWithoutViolation(program(WRITABLE, source));
     }
 
     // --- two programs
@@ -235,8 +320,11 @@ class VerificationTest {
     @Test
     void twoProgramsAtOnceDoNotMix() throws Exception {
         assertStateSpace(4, 3, counter());
-        VerificationResult names = verifyWithoutViolation(names());
-        assertTrue(names.getScannedStatesCount() > 3, "states: " + names.getScannedStatesCount());
+        // A state is where env is (at add a, at add b, done) and which live copies still wait for their hi:
+        //   0: add a, none      1: add b, a      2: add b, none      3: done, a and b
+        //   4: done, b          5: done, a       6: done, none
+        // Edges: 0-1, 1-2 (hi a), 1-3 (add b), 2-4, 3-4 (hi a), 3-5 (hi b), 4-6, 5-6.
+        assertStateSpace(7, 8, names());
 
         List<String> countedAlone = run(counter());
         assertEquals(List.of("inc", "inc", "inc"), countedAlone);

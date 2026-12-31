@@ -87,6 +87,9 @@ public class ContextBProgram extends ResourceBProgram implements AutoCloseable {
     /**
      * Whether serialized snapshots carry the context in full, so that another b-program of the same program
      * can read them, rather than a reference that only this one can resolve. Off by default.
+     * <p>
+     * A b-program that reads a portable snapshot must be started, with {@code setup().start(...)}, before
+     * the snapshot is continued.
      */
     public void setPortableSnapshots(boolean portable) {
         engine.setPortableSnapshots(portable);
