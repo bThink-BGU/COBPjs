@@ -23,8 +23,8 @@ final class ContextAccess {
     /**
      * The image in the store of the b-thread running on this thread. In the interrupt handler of a live copy
      * whose result left the context, it is the image the result is no longer in. While an effect is applied,
-     * it is the image before the effect, which is what a seed shows then; ctx.runQuery reads the effect's
-     * session instead.
+     * it is the image before the effect, which is what a seed shows then. ctx.runQuery does not read it:
+     * in a function effect it reads the effect's session, and in an SQL effect it is refused.
      */
     @SuppressWarnings("unchecked")
     static ContextImage currentImage() {

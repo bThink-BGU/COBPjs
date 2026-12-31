@@ -1,5 +1,6 @@
 package il.ac.bgu.cs.bp.bpjs.context;
 
+import il.ac.bgu.cs.bp.bpjs.analysis.ExecutionTrace;
 import il.ac.bgu.cs.bp.bpjs.analysis.VerificationResult;
 import il.ac.bgu.cs.bp.bpjs.analysis.violations.Violation;
 import il.ac.bgu.cs.bp.bpjs.model.BEvent;
@@ -204,51 +205,86 @@ class VerificationTest {
         assertTrue(description.contains("cannot be read while an SQL effect is applied"), description);
     }
 
-    /** A table with one row, a query of it that no contextual b-thread is bound to, and a two-column effect. */
+    /**
+     * A table with one row, a query of it, and a two-column effect. The query's results are cached on the
+     * initial image; after touch, the image has none until something reads the query, as long as no contextual
+     * b-thread is bound to it.
+     */
     private static final String WRITABLE = String.join("\n",
             "ctx.schema('CREATE TABLE t(id INT PRIMARY KEY, v VARCHAR, w VARCHAR)')",
             "ctx.populate('t', [{id: 1, v: 'old', w: 'old'}])",
             "ctx.query('Q', 'SELECT * FROM t')",
+            "ctx.effect('touch', \"UPDATE t SET w = 'touched'\")",
             "ctx.effect('write', \"UPDATE t SET v = 'new'; UPDATE t SET w = :second\")",
             // event data whose parameter :second is computed by JS code while the effect is applied
             "function computed(get) { return Object.defineProperty({}, 'second', {get: get}) }");
 
-    private static void assertReadRefused(String... behaviour) {
+    /**
+     * Runs and verifies a program whose last event is write, which must fail with the SQL effect's refusal and
+     * leave the context it was applied to with the given w.
+     */
+    private static void assertReadRefused(String w, String... behaviour) {
         String source = String.join("\n", behaviour);
         String refusal = "cannot be read while an SQL effect is applied; use a function effect";
 
-        Exception error = TestSupport.runToError(program(WRITABLE, source));
+        BProgram run = program(WRITABLE, source);
+        TestSupport.SnapshotRecorder recorder = run.setEventSelectionStrategy(new TestSupport.SnapshotRecorder());
+        Exception error = TestSupport.runToError(run);
         assertTrue(error.getMessage().contains(refusal), error::getMessage);
         assertFalse(error.getMessage().contains("db object"), error::getMessage);
+        assertRow(run, recorder.snapshots().get(recorder.snapshots().size() - 1), "old", w);
 
-        VerificationResult result = verify(program(WRITABLE, source));
+        BProgram verified = program(WRITABLE, source);
+        VerificationResult result = verify(verified);
         assertTrue(result.isViolationFound(), "a violation was expected");
-        String description = result.getViolation().orElseThrow().describe();
-        assertTrue(description.contains(refusal), description);
+        Violation violation = result.getViolation().orElseThrow();
+        assertTrue(violation.describe().contains(refusal), violation::describe);
+        // the trace ends with the failed event, which led to no state
+        List<ExecutionTrace.Entry> trace = violation.getCounterExampleTrace().getNodes();
+        assertRow(verified, trace.get(trace.size() - 2).getState(), "old", w);
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"Q", "SELECT v FROM t"})
-    void sqlEffectCannotReadWhatIsNotCached(String read) {
-        assertReadRefused(
+    private static void assertRow(BProgram bprog, BProgramSyncSnapshot snapshot, String v, String w) {
+        ContextImage image = (ContextImage) snapshot.getDataStore().get(ContextBProgram.STORE_KEY);
+        Object[] row = ContextBProgram.engineOf(bprog)
+                .select(image, "SELECT v, w FROM t", ParamSource.NONE).rows().get(0);
+        assertEquals(List.of(v, w), List.of(row));
+    }
+
+    /** A b-thread that requests touch, does what is given, and requests write with a getter that reads. */
+    private static String writeAfterTouch(String between, String read) {
+        return String.join("\n",
                 "bthread('bt', function () {",
+                "  sync({request: Event('touch')})",
+                between,
                 "  sync({request: Event('write', computed(function () { ctx.runQuery('" + read + "'); return 'x' }))})",
                 "})");
     }
 
+    /** Nothing read the image the effect is applied to, so it has no result of Q. */
     @ParameterizedTest
     @ValueSource(strings = {"Q", "SELECT v FROM t"})
-    void sqlEffectCannotReadWhatIsCached(String read) {
-        assertReadRefused(
+    void sqlEffectCannotReadWhatIsNotCached(String read) {
+        assertReadRefused("touched", writeAfterTouch("", read));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Q", "SELECT v FROM t"})
+    void sqlEffectCannotReadWhatWasReadBefore(String read) {
+        assertReadRefused("touched", writeAfterTouch("  ctx.runQuery('" + read + "')", read));
+    }
+
+    @Test
+    void sqlEffectCannotReadWhatIsCachedFromTheStart() {
+        assertReadRefused("old",
                 "bthread('bt', function () {",
-                "  ctx.runQuery('" + read + "')",
-                "  sync({request: Event('write', computed(function () { ctx.runQuery('" + read + "'); return 'x' }))})",
+                "  sync({request: Event('write', computed(function () { ctx.runQuery('Q'); return 'x' }))})",
                 "})");
     }
 
     @Test
     void sqlEffectFailsEvenIfTheRefusalIsCaught() {
-        assertReadRefused(
+        assertReadRefused("old",
                 "bthread('bt', function () {",
                 "  sync({request: Event('write', computed(function () {",
                 "    try { ctx.runQuery('Q') } catch (e) {}",
@@ -257,20 +293,24 @@ class VerificationTest {
                 "})");
     }
 
-    /** Only one of the two branches reads the query, and they are explored in a random order. */
+    /**
+     * Both branches apply the effect to the same image, on which only one of them read the query. They are
+     * explored in a random order.
+     */
     @Test
     void theVerdictDoesNotDependOnWhatAnotherBranchRead() {
+        int violations = 0;
         for (int i = 0; i < 30; i++) {
-            VerificationResult result = verify(program(WRITABLE,
-                    "bthread('bt', function () {",
+            VerificationResult result = verify(program(WRITABLE, writeAfterTouch(String.join("\n",
                     "  const e = sync({request: [Event('read'), Event('skip')]})",
-                    "  if (e.name == 'read') ctx.runQuery('Q')",
-                    "  sync({request: Event('write', computed(function () { ctx.runQuery('Q'); return 'x' }))})",
-                    "})"));
-
-            assertTrue(result.isViolationFound(), "no violation in verification number " + i);
+                    "  if (e.name == 'read') ctx.runQuery('Q')"), "Q")));
+            if (result.isViolationFound()) {
+                violations++;
+            }
             TestSupport.closeEngines();
         }
+
+        assertEquals(30, violations, "verifications that found a violation");
     }
 
     @Test
