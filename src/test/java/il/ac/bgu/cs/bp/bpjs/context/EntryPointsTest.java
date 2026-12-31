@@ -13,7 +13,9 @@ import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -21,7 +23,9 @@ import java.util.stream.Collectors;
 import static il.ac.bgu.cs.bp.bpjs.context.TestSupport.run;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** The ways to run a contextual program. */
 class EntryPointsTest {
@@ -50,11 +54,17 @@ class EntryPointsTest {
 
     @Test
     void debugableProgramNeedsTheLibrarySources() {
-        BProgram bprog = new DebugableContextBProgram("base.js", "context.js", DAL, BL);
-        try {
+        try (DebugableContextBProgram bprog = new DebugableContextBProgram("base.js", "context.js", DAL, BL)) {
             assertEquals(TRACE, run(bprog));
-        } finally {
-            ContextBProgram.engineOf(bprog).close();
+        }
+    }
+
+    @Test
+    void debugableProgramCanAskForPortableSnapshots() {
+        try (DebugableContextBProgram bprog = new DebugableContextBProgram("base.js", "context.js", DAL, BL)) {
+            bprog.setPortableSnapshots(true);
+
+            assertTrue(bprog.getEngine().isPortableSnapshots());
         }
     }
 
@@ -64,12 +74,9 @@ class EntryPointsTest {
             assertThrows(UnsupportedOperationException.class,
                     () -> bprog.setStorageModificationStrategy(StorageModificationStrategy.PASSTHROUGH));
         }
-        BProgram debugable = new DebugableContextBProgram("base.js", "context.js", DAL, BL);
-        try {
+        try (DebugableContextBProgram bprog = new DebugableContextBProgram("base.js", "context.js", DAL, BL)) {
             assertThrows(UnsupportedOperationException.class,
-                    () -> debugable.setStorageModificationStrategy(StorageModificationStrategy.PASSTHROUGH));
-        } finally {
-            ContextBProgram.engineOf(debugable).close();
+                    () -> bprog.setStorageModificationStrategy(StorageModificationStrategy.PASSTHROUGH));
         }
     }
 
@@ -89,21 +96,83 @@ class EntryPointsTest {
     }
 
     @Test
+    void closeReleasesTheDatabaseOfADebugableProgram() {
+        DebugableContextBProgram bprog = new DebugableContextBProgram("base.js", "context.js", DAL, BL);
+        TestSupport.SnapshotRecorder recorder = bprog.setEventSelectionStrategy(new TestSupport.SnapshotRecorder());
+        run(bprog);
+        ContextImage image = (ContextImage) recorder.snapshots().get(0).getDataStore()
+                .get(ContextBProgram.STORE_KEY);
+
+        bprog.close();
+
+        assertThrows(IllegalStateException.class,
+                () -> bprog.getEngine().select(image, "SELECT 1", ParamSource.NONE));
+        assertDoesNotThrow(bprog::close);
+    }
+
+    @Test
     void cliRunnerRunsAFile(@TempDir Path dir) throws Exception {
-        Path program = Files.writeString(dir.resolve("program.js"), source(DAL) + "\n" + source(BL));
+        String printed = runCli(dir, source(DAL) + "\n" + source(BL));
+
+        Matcher events = Pattern.compile("Event \\[BEvent name:(.*?)(?: data:.*)?]").matcher(printed);
+        assertEquals(TRACE, events.results().map(event -> event.group(1)).collect(Collectors.toList()),
+                printed);
+    }
+
+    @Test
+    void cliRunnerReportsAViolation(@TempDir Path dir) throws Exception {
+        String assertion = String.join("\n",
+                "bthread('monitor', function () {",
+                "    sync({waitFor: bp.EventSet('', function (e) { return e.name == 'enter' })})",
+                "    bp.ASSERT(ctx.runQuery('Occupied').length == 0, 'the room was taken')",
+                "})");
+
+        String printed = runCli(dir, source(DAL) + "\n" + source(BL) + "\n" + assertion, "--verify");
+
+        List<String> lines = printed.lines().collect(Collectors.toList());
+        int found = lines.indexOf("Found Violation:");
+        assertTrue(found >= 0, printed);
+        assertTrue(lines.get(found + 1).contains("the room was taken"), printed);
+        assertEquals("Counter example trace:", lines.get(found + 2), printed);
+        assertTrue(lines.get(found + 3).startsWith("[BEvent name:enter "), printed);
+        assertFalse(lines.contains("No violations found"), printed);
+    }
+
+    @Test
+    void cliRunnerReportsNoViolation(@TempDir Path dir) throws Exception {
+        String printed = runCli(dir, source(DAL) + "\n" + source(BL), "--verify");
+
+        List<String> lines = printed.lines().collect(Collectors.toList());
+        assertTrue(lines.contains("No violations found"), printed);
+        assertFalse(lines.contains("Found Violation:"), printed);
+    }
+
+    @Test
+    void cliRunnerUsageListsItsOptions() {
+        List<String> listed = CliRunner.usage().lines()
+                .map(String::trim)
+                .filter(line -> line.startsWith("-"))
+                .map(line -> line.split("\\s+")[0])
+                .collect(Collectors.toList());
+
+        assertEquals(Set.of("-", "-v", "--verify", "--liveness", "--full-state-storage", "--max-trace-length=<value>",
+                "--use_sync_priority_ess"), Set.copyOf(listed));
+        assertEquals(7, listed.size(), "one line each");
+    }
+
+    /** What CliRunner prints for a file with the given program. */
+    private static String runCli(Path dir, String program, String... switches) throws Exception {
+        List<String> args = new ArrayList<>(List.of(switches));
+        args.add(Files.writeString(dir.resolve("program.js"), program).toString());
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         PrintStream original = System.out;
         System.setOut(new PrintStream(output, true, StandardCharsets.UTF_8));
         try {
-            CliRunner.main(new String[]{program.toString()});
+            CliRunner.main(args.toArray(new String[0]));
         } finally {
             System.setOut(original);
         }
-
-        String printed = output.toString(StandardCharsets.UTF_8);
-        Matcher events = Pattern.compile("Event \\[BEvent name:(.*?)(?: data:.*)?]").matcher(printed);
-        assertEquals(TRACE, events.results().map(event -> event.group(1)).collect(Collectors.toList()),
-                printed);
+        return output.toString(StandardCharsets.UTF_8);
     }
 
     private static String source(String resource) throws IOException {

@@ -1,0 +1,13 @@
+Usage: CliRunner [switches] file...
+
+Runs, or verifies, the BPjs files as a single contextual b-program. base.js and context.js are loaded first.
+The b-program log and the selected events are written to stdout.
+
+Arguments:
+  -                           Read code from stdin too.
+  -v                          Verbose: log every synchronization point; with --verify, debug the verifier.
+  --verify                    Verify the program instead of running it.
+  --liveness                  With --verify: check the liveness properties only.
+  --full-state-storage        With --verify: use full state storage for the visited states.
+  --max-trace-length=<value>  With --verify: set the maximal length of a trace.
+  --use_sync_priority_ess     Select events by the priorities given as sync data.

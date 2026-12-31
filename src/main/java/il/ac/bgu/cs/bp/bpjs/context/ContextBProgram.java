@@ -102,12 +102,16 @@ public class ContextBProgram extends ResourceBProgram implements AutoCloseable {
 
     @Override
     public void setStorageModificationStrategy(StorageModificationStrategy storageModificationStrategy) {
-        // the context has rules about the store, which another strategy would not keep
-        if (!(storageModificationStrategy instanceof ContextStorageStrategy)) {
-            throw new UnsupportedOperationException(
-                    "Cannot change the StorageModificationStrategy in ContextBProgram");
-        }
+        requireContextStrategy(storageModificationStrategy);
         super.setStorageModificationStrategy(storageModificationStrategy);
+    }
+
+    /** The context has rules about the store, which another strategy would not keep. */
+    static void requireContextStrategy(StorageModificationStrategy strategy) {
+        if (!(strategy instanceof ContextStorageStrategy)) {
+            throw new UnsupportedOperationException(
+                    "Cannot change the StorageModificationStrategy of a contextual b-program");
+        }
     }
 
     private static Collection<String> withLibraries(Collection<String> resourceNames) {

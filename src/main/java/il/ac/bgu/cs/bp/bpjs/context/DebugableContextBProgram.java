@@ -11,7 +11,9 @@ import java.util.List;
  * A contextual b-program of exactly the given resources. It does not add the libraries itself, so the resources
  * start with {@code base.js} and {@code context.js}, or with copies of them that a debugger can stop in.
  */
-public class DebugableContextBProgram extends ResourceBProgram {
+public class DebugableContextBProgram extends ResourceBProgram implements AutoCloseable {
+
+    private final ContextEngine engine;
 
     public DebugableContextBProgram(String aResourceName) {
         this(Collections.singletonList(aResourceName));
@@ -27,16 +29,26 @@ public class DebugableContextBProgram extends ResourceBProgram {
 
     public DebugableContextBProgram(Collection<String> someResourceNames, String aName) {
         super(someResourceNames, aName, null);
-        ContextBProgram.install(this, false);
+        engine = ContextBProgram.install(this, false);
+    }
+
+    public ContextEngine getEngine() {
+        return engine;
+    }
+
+    /** As {@link ContextBProgram#setPortableSnapshots}. */
+    public void setPortableSnapshots(boolean portable) {
+        engine.setPortableSnapshots(portable);
+    }
+
+    @Override
+    public void close() {
+        engine.close();
     }
 
     @Override
     public void setStorageModificationStrategy(StorageModificationStrategy storageModificationStrategy) {
-        // the context has rules about the store, which another strategy would not keep
-        if (!(storageModificationStrategy instanceof ContextStorageStrategy)) {
-            throw new UnsupportedOperationException(
-                    "Cannot change the StorageModificationStrategy in DebugableContextBProgram");
-        }
+        ContextBProgram.requireContextStrategy(storageModificationStrategy);
         super.setStorageModificationStrategy(storageModificationStrategy);
     }
 }

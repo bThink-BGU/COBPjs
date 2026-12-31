@@ -36,6 +36,7 @@ import il.ac.bgu.cs.bp.bpjs.model.eventselection.PrioritizedBSyncEventSelectionS
 import il.ac.bgu.cs.bp.bpjs.model.eventselection.SimpleEventSelectionStrategy;
 
 import java.io.*;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -117,90 +118,93 @@ public class CliRunner {
             }
         };
 
-        ContextBProgram.install(bpp, true);
-
-        EventSelectionStrategy ess = new SimpleEventSelectionStrategy();
-        if (switchPresent("--use_sync_priority_ess", args)) {
-            ess = new PrioritizedBSyncEventSelectionStrategy();
-        }
-        if (switchPresent("--verify", args)) {
-            bpp.setEventSelectionStrategy(ess);
-            DfsBProgramVerifier vfr = new DfsBProgramVerifier();
-            vfr.setDebugMode(switchPresent("-v", args));
-            vfr.setProgressListener(new PrintDfsVerifierListener());
-
-            if (switchPresent("--full-state-storage", args)) {
-                println("Using full state storage");
-                vfr.setVisitedStateStore(new BThreadSnapshotVisitedStateStore());
-            } else {
-                vfr.setVisitedStateStore(new BProgramSnapshotVisitedStateStore());
+        ContextEngine engine = ContextBProgram.install(bpp, true);
+        try {
+            EventSelectionStrategy ess = new SimpleEventSelectionStrategy();
+            if (switchPresent("--use_sync_priority_ess", args)) {
+                ess = new PrioritizedBSyncEventSelectionStrategy();
             }
-            if (switchPresent("--liveness", args)) {
-                vfr.addInspection(ExecutionTraceInspections.HOT_SYSTEM);
-                vfr.addInspection(ExecutionTraceInspections.HOT_BTHREADS);
-                vfr.addInspection(ExecutionTraceInspections.HOT_TERMINATIONS);
-            }
-            String maxDepthStr = keyForValue("--max-trace-length", args);
-            if (maxDepthStr != null) {
-                try {
-                    long maxDepth = Long.parseLong(maxDepthStr.trim());
-                    vfr.setMaxTraceLength(maxDepth);
-                } catch (NumberFormatException nfe) {
-                    println("Illegal max trace length value: '" + maxDepthStr + "'.");
-                    System.exit(-5);
-                }
-            }
-            println("Max trace length: " + vfr.getMaxTraceLength());
+            if (switchPresent("--verify", args)) {
+                bpp.setEventSelectionStrategy(ess);
+                DfsBProgramVerifier vfr = new DfsBProgramVerifier();
+                vfr.setDebugMode(switchPresent("-v", args));
+                vfr.setProgressListener(new PrintDfsVerifierListener());
 
-            if (vfr.getInspections().isEmpty()) {
-                ExecutionTraceInspections.DEFAULT_SET.forEach(vfr::addInspection);
-            }
-            println("Inspections:");
-            vfr.getInspections().forEach(ins -> println(" * " + ins.title()));
-
-            try {
-                println("Starting verification");
-                VerificationResult res = vfr.verify(bpp);
-                println("Verification completed.");
-
-                if (res.getViolation().isPresent()) {
-                    Violation vio = res.getViolation().get();
-                    println("Found Violation:");
-                    println(vio.describe());
-
-                    println("Counter example trace:");
-                    vio.getCounterExampleTrace().getNodes().stream()
-                            .map(n -> n.getEvent())
-                            .filter(Optional::isPresent)
-                            .map(Optional::get)
-                            .forEach(evt -> println(evt.toString()));
-
+                if (switchPresent("--full-state-storage", args)) {
+                    println("Using full state storage");
+                    vfr.setVisitedStateStore(new BThreadSnapshotVisitedStateStore());
                 } else {
-                    println("No violations found");
+                    vfr.setVisitedStateStore(new BProgramSnapshotVisitedStateStore());
+                }
+                if (switchPresent("--liveness", args)) {
+                    vfr.addInspection(ExecutionTraceInspections.HOT_SYSTEM);
+                    vfr.addInspection(ExecutionTraceInspections.HOT_BTHREADS);
+                    vfr.addInspection(ExecutionTraceInspections.HOT_TERMINATIONS);
+                }
+                String maxDepthStr = keyForValue("--max-trace-length", args);
+                if (maxDepthStr != null) {
+                    try {
+                        long maxDepth = Long.parseLong(maxDepthStr.trim());
+                        vfr.setMaxTraceLength(maxDepth);
+                    } catch (NumberFormatException nfe) {
+                        println("Illegal max trace length value: '" + maxDepthStr + "'.");
+                        System.exit(-5);
+                    }
+                }
+                println("Max trace length: " + vfr.getMaxTraceLength());
+
+                if (vfr.getInspections().isEmpty()) {
+                    ExecutionTraceInspections.DEFAULT_SET.forEach(vfr::addInspection);
+                }
+                println("Inspections:");
+                vfr.getInspections().forEach(ins -> println(" * " + ins.title()));
+
+                try {
+                    println("Starting verification");
+                    VerificationResult res = vfr.verify(bpp);
+                    println("Verification completed.");
+
+                    if (res.getViolation().isPresent()) {
+                        Violation vio = res.getViolation().get();
+                        println("Found Violation:");
+                        println(vio.describe());
+
+                        println("Counter example trace:");
+                        vio.getCounterExampleTrace().getNodes().stream()
+                                .map(n -> n.getEvent())
+                                .filter(Optional::isPresent)
+                                .map(Optional::get)
+                                .forEach(evt -> println(evt.toString()));
+
+                    } else {
+                        println("No violations found");
+                    }
+
+                    println("General statistics:");
+                    println(String.format("Time:\t%,d (msec)", res.getTimeMillies()));
+                    println(String.format("States scanned:\t%,d", res.getScannedStatesCount()));
+                    println(String.format("Edges scanned:\t%,d", res.getScannedEdgesCount()));
+
+
+                } catch (Exception e) {
+                    println("!! Exception during verifying the program: " + e.getMessage());
+                    println("!! Stack trace:");
+                    e.printStackTrace(System.out);
                 }
 
-                println("General statistics:");
-                println(String.format("Time:\t%,d (msec)", res.getTimeMillies()));
-                println(String.format("States scanned:\t%,d", res.getScannedStatesCount()));
-                println(String.format("Edges scanned:\t%,d", res.getScannedEdgesCount()));
+            } else {
+                if (switchPresent("-v", args))
+                    ess = new LoggingEventSelectionStrategyDecorator(ess);
+                bpp.setEventSelectionStrategy(ess);
+                BProgramRunner bpr = new BProgramRunner(bpp);
+                if (!switchPresent("-v", args)) {
+                    bpr.addListener(new PrintBProgramRunnerListener());
+                }
 
-
-            } catch (Exception e) {
-                println("!! Exception during verifying the program: " + e.getMessage());
-                println("!! Stack trace:");
-                e.printStackTrace(System.out);
+                bpr.run();
             }
-
-        } else {
-            if (switchPresent("-v", args))
-                ess = new LoggingEventSelectionStrategyDecorator(ess);
-            bpp.setEventSelectionStrategy(ess);
-            BProgramRunner bpr = new BProgramRunner(bpp);
-            if (!switchPresent("-v", args)) {
-                bpr.addListener(new PrintBProgramRunnerListener());
-            }
-
-            bpr.run();
+        } finally {
+            engine.close();
         }
     }
 
@@ -234,12 +238,20 @@ public class CliRunner {
     }
 
     private static void printUsageAndExit() {
-        try (BufferedReader rdr = new BufferedReader(new InputStreamReader(Thread.currentThread().getContextClassLoader().getResourceAsStream("RunFile-usage.txt")))) {
-            rdr.lines().forEach(System.out::println);
-        } catch (IOException ex) {
-            throw new RuntimeException("Cannot find 'RunFile-usage.txt'");
-        }
+        System.out.print(usage());
         System.exit(-1);
+    }
+
+    /** The usage text. It is looked up next to this class, since the BPjs jar has one of its own at the root. */
+    static String usage() {
+        try (InputStream in = CliRunner.class.getResourceAsStream("RunFile-usage.txt")) {
+            if (in == null) {
+                throw new IllegalStateException("Cannot find 'RunFile-usage.txt'");
+            }
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        } catch (IOException ex) {
+            throw new UncheckedIOException(ex);
+        }
     }
 
 }
