@@ -220,6 +220,12 @@ now harmless.
 
 ### 5.4 Rules
 
+**Tables**
+
+- Every table must have a primary key (one column or several). `ctx.schema`
+  rejects a table without one, naming the table. (Owner's decision: it gives
+  every row an identity and every table one canonical row order.)
+
 **Parameters**
 
 - Named only. `:dst` reads `dst` from the parameter object; a dotted path

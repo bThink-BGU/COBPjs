@@ -18,6 +18,19 @@
 - A2. With `endWithContext: false`, a result that returns while its old live copy is alive starts a second copy.
 - A3. A seed is live (it always shows the current values, also after copying and serialization), and `ctx.freeze(seed)` gives a frozen copy.
 
+- A4. Every table must have a primary key; `ctx.schema` rejects a table without one.
+
+## Decisions made while executing
+
+These override the task text where they differ.
+
+- D1 (Task 2). The SQL scanner follows H2 2.2.224's lexical rules, not only the two comment forms listed in Task 2: `//` and `--` line comments, nested block comments, `'...'` and `$$...$$` strings, `"..."` and backtick identifiers with doubled-quote escapes, `$` inside names.
+- D2 (Task 3). The tables an effect changed are read from H2's per-table modification counter (`INFORMATION_SCHEMA.TABLES.LAST_MODIFICATION`) if a test confirms it is reliable; the statement-text rule in Task 3 is the fallback only.
+- D3 (Task 4). A query whose SQL text contains `U&"` (any case) is taken to read all tables, because the scanner does not decode Unicode-escaped identifiers.
+- D4 (Task 4). A closed engine or database throws `IllegalStateException` from every method except `close()`. `ContextImage`'s results cache and engine back-reference are added in Task 4.
+- D5 (Task 6). The live-copy name must be unambiguous, because live copies are removed by name: inside each identity value a backslash is written as two backslashes and a comma as backslash-comma, and then the values are joined by `,`.
+- D6 (Task 9). `hotColdVerifiesToCompletion` and `ticTacToeVerifiesToCompletion` also assert that more than one state was scanned and that the verdict was recorded.
+
 ## Global Constraints
 
 - Shell commands run in the **PowerShell** tool only, never Bash. Quote Maven `-D` arguments: `mvn test "-Dtest=Name"`.
@@ -342,7 +355,8 @@ final class ContextDatabase implements AutoCloseable {
 
 Decisions:
 - JDBC URL: `jdbc:h2:mem:cobp_<random UUID without dashes>;DATABASE_TO_UPPER=FALSE;CASE_INSENSITIVE_IDENTIFIERS=TRUE`. One connection, auto-commit off.
-- `readTable` reads `SELECT * FROM t` and sorts in Java with `SqlValues.ROW_ORDER` over the primary-key columns, or over all columns when there is no primary key. It never relies on SQL `ORDER BY`.
+- Every table must have a primary key (owner's decision). `executeDdl` checks all base tables after running its statements and throws `IllegalArgumentException` naming a table that has none.
+- `readTable` reads `SELECT * FROM t` and sorts in Java with `SqlValues.ROW_ORDER` over the primary-key columns. It never relies on SQL `ORDER BY`.
 - Dirty tables after `execute`: by `SqlText.firstKeyword`: `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `TRUNCATE` mark the target table **plus every table that has a foreign key to it, transitively** (computed once from `INFORMATION_SCHEMA` after DDL). Any other keyword, or a target that cannot be read from the text, marks all tables.
 - `load` wraps its work in `SET REFERENTIAL_INTEGRITY FALSE` / `TRUE`, deletes and re-inserts each differing table in one batch, and commits.
 - `select`: if `SqlText.hasOrderBy(sql)` is false, the returned rows are sorted with `ROW_ORDER` over all columns.
@@ -394,7 +408,8 @@ assertEquals(i2, roundTrip(i2));
 | `nullParameterIsSqlNull` (RF 4) | `select("SELECT id FROM r WHERE id = :x", p -> null)` | no rows, no error |
 | `unresolvedParameterIsAnError` | `ParamSource.NONE` with `:x` in the SQL | `IllegalArgumentException` whose message contains `:x` |
 | `executeMarksTargetTableDirty` | two tables `a`, `b`; `execute("UPDATE a SET v = 1", NONE)` | `drainDirtyTables()` is `{"a"}`, then `{}` |
-| `cascadingForeignKeyMarksReferencingTables` | `child(parent INT REFERENCES parent(id) ON DELETE CASCADE)`; `execute("DELETE FROM parent", NONE)` | dirty is `{"parent", "child"}` |
+| `tableWithoutPrimaryKeyIsRejected` | `executeDdl("CREATE TABLE tag(room VARCHAR, label VARCHAR)")` | `IllegalArgumentException` whose message contains `tag`; a table with `PRIMARY KEY(room, label)` is accepted |
+| `cascadingForeignKeyMarksReferencingTables` | `child(id INT PRIMARY KEY, parent INT REFERENCES parent(id) ON DELETE CASCADE)`; `execute("DELETE FROM parent", NONE)` | dirty is `{"parent", "child"}` |
 | `unknownStatementMarksEverything` | `execute("CALL 1", NONE)` or any non-DML that H2 accepts | dirty equals `tableNames()` |
 | `rollbackRestoresContent` | `execute` a delete, `rollback()` | `readTable` equals the image read before |
 | `loadReloadsOnlyDifferingTables` | image `i1 = readAll()`; change table `a`, commit, `i2 = readAll()`; `load(i1, i2)` | `readAll()` equals `i1`; `drainDirtyTables()` is empty |
@@ -714,7 +729,7 @@ ctx.effect('rename', `UPDATE room SET kind = :kind WHERE id = :room`)
 | `cbtInsideBThreadThrows` (10) | b-thread calls `ctx.bthread(...)` in try/catch, requests `threw` | trace `["threw"]` |
 | `removingAFinishedLiveCopyIsNotAnError` | CBT finishes immediately; b-thread requests leave r1 | trace `["leave"]`, no error |
 | `onlyTheNetChangeOfAnEffectCounts` | `ctx.effect('blink', 'UPDATE room SET occupied = FALSE WHERE id = :room; UPDATE room SET occupied = TRUE WHERE id = :room')`; CBT: `sync({waitFor: Event('blink')}); sync({request: Event('still ' + room.id)})`; b-thread requests `blink` for `r1`; `SnapshotRecorder` | trace `["blink", "still r1"]`; the store's image is the same object before and after `blink` |
-| `duplicateIdentityAfterAnEffectIsAViolation` (10) | add `CREATE TABLE tag(room VARCHAR, label VARCHAR)`; query `Tagged`: `SELECT t.room AS id FROM tag t`; CBT on it; effect `tag`: `INSERT INTO tag VALUES (:room, :label)`; b-thread requests `tag` twice for `r1` with labels `a`, `b`; verify | violation found, message contains `Tagged` |
+| `duplicateIdentityAfterAnEffectIsAViolation` (10) | add `CREATE TABLE tag(room VARCHAR, label VARCHAR, PRIMARY KEY(room, label))`; query `Tagged`: `SELECT t.room AS id FROM tag t`; CBT on it; effect `tag`: `INSERT INTO tag VALUES (:room, :label)`; b-thread requests `tag` twice for `r1` with labels `a`, `b`; verify | violation found, message contains `Tagged` |
 | `seedsAndRowsCanBePrinted` | CBT: `sync({request: Event(String(room) + '|' + String(ctx.runQuery('SELECT id FROM room WHERE id = :id', room)[0]))})` | trace `["Occupied[r1]|{id: r1}"]` |
 | `secondCopyStartsNextToAKeptAliveOne` (A2) | CBT with `{endWithContext: false}` requests `on <id>`, then waits forever; b-thread: leave r1, enter r1; `SnapshotRecorder` | `on r1` twice; the last snapshot holds two b-threads named `Live copy: ... [r1]` or one if they reached the same state |
 
