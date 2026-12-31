@@ -296,14 +296,112 @@ class ContextDatabaseTest {
 
     @Test
     void rowOrderDoesNotDependOnLoadHistory() {
-        setUp("CREATE TABLE a(k INT PRIMARY KEY, id INT);"
-                + "INSERT INTO a VALUES (1,3); INSERT INTO a VALUES (2,1); INSERT INTO a VALUES (3,2)");
+        setUp("CREATE TABLE a(id VARCHAR PRIMARY KEY, g INT)");
+        insert("INSERT INTO a VALUES ('3', 0)", "INSERT INTO a VALUES ('1', 0)", "INSERT INTO a VALUES ('2', 0)");
         ContextImage image = db.readAll();
-        List<List<Object>> before = values(db.select("SELECT id FROM a", ParamSource.NONE).rows());
+        List<List<Object>> before = query(db, "SELECT id FROM a ORDER BY g");
         db.load(image, null);
-        List<List<Object>> after = values(db.select("SELECT id FROM a", ParamSource.NONE).rows());
-        assertEquals(before, after);
-        assertEquals(List.of(List.of(1L), List.of(2L), List.of(3L)), after);
+        assertEquals(before, query(db, "SELECT id FROM a ORDER BY g"));
+        assertEquals(List.of(List.of("1"), List.of("2"), List.of("3")), before);
+    }
+
+    private void insert(String... statements) {
+        for (String statement : statements) {
+            db.execute(statement, ParamSource.NONE);
+        }
+        db.commit();
+    }
+
+    private static List<List<Object>> query(ContextDatabase database, String sql) {
+        return values(database.select(sql, ParamSource.NONE).rows());
+    }
+
+    /** A database that got its rows by inserts and one that loaded their image must answer alike. */
+    private void assertSameAnswersAfterLoad(String ddl, List<String> inserts, String columns) {
+        setUp(ddl);
+        insert(inserts.toArray(new String[0]));
+        ContextImage image = db.readAll();
+        try (ContextDatabase loaded = new ContextDatabase()) {
+            loaded.executeDdl(ddl);
+            loaded.load(image, null);
+            for (String sql : new String[]{
+                    "SELECT " + columns + " FROM p ORDER BY g",
+                    "SELECT " + columns + " FROM (SELECT " + columns + " FROM p ORDER BY g)",
+                    "SELECT " + columns + " FROM p LIMIT 1"}) {
+                assertEquals(query(loaded, sql), query(db, sql), sql);
+            }
+        }
+    }
+
+    @Test
+    void tiedOrderByDoesNotDependOnHistory() {
+        assertSameAnswersAfterLoad("CREATE TABLE p(id VARCHAR PRIMARY KEY, g INT)",
+                List.of("INSERT INTO p VALUES ('p2', 0)", "INSERT INTO p VALUES ('p1', 0)"), "id");
+    }
+
+    @Test
+    void tiedOrderByDoesNotDependOnHistoryWithACompositeKey() {
+        assertSameAnswersAfterLoad("CREATE TABLE p(k VARCHAR, n INT, g INT, PRIMARY KEY(k, n))",
+                List.of("INSERT INTO p VALUES ('b', 1, 0)", "INSERT INTO p VALUES ('a', 2, 0)",
+                        "INSERT INTO p VALUES ('a', 1, 0)"), "k, n");
+    }
+
+    @Test
+    void readTableRestoresCanonicalStorageOrder() {
+        setUp("CREATE TABLE p(id VARCHAR PRIMARY KEY, g INT)");
+        insert("INSERT INTO p VALUES ('p2', 2)", "INSERT INTO p VALUES ('p1', 1)");
+        db.drainDirtyTables();
+        String storageOrder = "SELECT id FROM p ORDER BY _ROWID_";
+        assertEquals(List.of(List.of("p2"), List.of("p1")), query(db, storageOrder));
+        TableImage image = db.readTable("p");
+        assertEquals(List.of(List.of("p1"), List.of("p2")), query(db, storageOrder));
+        assertEquals(Set.of(), db.drainDirtyTables());
+        assertEquals(List.of(List.of("p1", 1L), List.of("p2", 2L)), values(image.rows()));
+        assertEquals(image, db.readTable("p"));
+    }
+
+    @Test
+    void rewritingATableKeepsEarlierDirtiness() {
+        setUp("CREATE TABLE p(id VARCHAR PRIMARY KEY); CREATE TABLE q(id INT PRIMARY KEY)");
+        insert("INSERT INTO p VALUES ('p2')", "INSERT INTO p VALUES ('p1')", "INSERT INTO q VALUES (1)");
+        db.readTable("p");
+        assertEquals(Set.of("p", "q"), db.drainDirtyTables());
+    }
+
+    @Test
+    void rewriteDoesNotCascade() {
+        setUp("CREATE TABLE parent(id VARCHAR PRIMARY KEY);"
+                + "CREATE TABLE child(id INT PRIMARY KEY, parent VARCHAR REFERENCES parent(id) ON DELETE CASCADE)");
+        insert("INSERT INTO parent VALUES ('b')", "INSERT INTO parent VALUES ('a')",
+                "INSERT INTO child VALUES (1, 'b')", "INSERT INTO child VALUES (2, 'a')");
+        ContextImage image = db.readAll();
+        assertEquals(List.of(List.of("a"), List.of("b")), query(db, "SELECT id FROM parent ORDER BY _ROWID_"));
+        assertEquals(2, image.tables().get("child").rows().size());
+        assertEquals(image, db.readAll());
+        // referential integrity is back on
+        assertThrows(IllegalArgumentException.class,
+                () -> db.execute("INSERT INTO child VALUES (3, 'z')", ParamSource.NONE));
+    }
+
+    @Test
+    void laterDdlIsSeen() {
+        setUp("CREATE TABLE a(id INT PRIMARY KEY)");
+        db.readAll();
+        db.executeDdl("CREATE TABLE b(id INT PRIMARY KEY); ALTER TABLE a ADD COLUMN twice INT GENERATED ALWAYS AS (id * 2)");
+        db.insertRows("b", List.of(Map.of("id", 1L)));
+        db.insertRows("a", List.of(Map.of("id", 1L)));
+        db.commit();
+        assertEquals(Set.of("a", "b"), db.tableNames());
+        ContextImage image = db.readAll();
+        db.load(image, null);
+        assertEquals(image, db.readAll());
+    }
+
+    @Test
+    void plansCannotDependOnHistory() {
+        assertEquals(List.of(List.of("ANALYZE_AUTO", "0"), List.of("QUERY_CACHE_SIZE", "0")),
+                query(db, "SELECT SETTING_NAME, SETTING_VALUE FROM INFORMATION_SCHEMA.SETTINGS"
+                        + " WHERE SETTING_NAME IN ('ANALYZE_AUTO', 'QUERY_CACHE_SIZE')"));
     }
 
     @Test

@@ -32,21 +32,43 @@ import java.util.stream.IntStream;
  * <p>
  * Every table must have a primary key. Identity columns and sequences are rejected: their counters
  * are not part of an image, so ids must be supplied by the program.
+ * <p>
+ * So that equal images give equal query answers whatever their history (tied rows and LIMIT follow
+ * the storage order), after {@link #load} and {@link #readTable} every table is stored in its
+ * canonical order: {@link SqlValues#ROW_ORDER} over the primary key columns. For the same reason
+ * H2's automatic statistics and its reuse of query plans are switched off.
  */
 final class ContextDatabase implements AutoCloseable {
 
     private static final String SCHEMA = "PUBLIC";
+
+    /** What the catalog says about a table. */
+    private static final class Table {
+        final String name;
+        final List<String> primaryKey;
+        /** Columns that H2 computes, which cannot be assigned. */
+        final Set<String> computed;
+
+        Table(String name, List<String> primaryKey, Set<String> computed) {
+            this.name = name;
+            this.primaryKey = primaryKey;
+            this.computed = computed;
+        }
+    }
 
     private final Connection connection;
     /** The counters, by table name in lower case, as of the last drain or load. */
     private Map<String, Long> baseline = Collections.emptyMap();
     /** Tables found changed before a commit and not yet drained. */
     private final Set<String> pending = new LinkedHashSet<>();
+    /** By table name in lower case; null until read, and again after DDL. */
+    private Map<String, Table> catalog;
     private boolean closed;
 
     ContextDatabase() {
         String url = "jdbc:h2:mem:cobp_" + UUID.randomUUID().toString().replace("-", "")
-                + ";DATABASE_TO_UPPER=FALSE;CASE_INSENSITIVE_IDENTIFIERS=TRUE";
+                + ";DATABASE_TO_UPPER=FALSE;CASE_INSENSITIVE_IDENTIFIERS=TRUE"
+                + ";ANALYZE_AUTO=0;QUERY_CACHE_SIZE=0";
         try {
             connection = DriverManager.getConnection(url);
             connection.setAutoCommit(false);
@@ -63,6 +85,7 @@ final class ContextDatabase implements AutoCloseable {
      */
     void executeDdl(String sql) {
         checkOpen();
+        catalog = null;
         for (String statement : SqlText.splitStatements(sql)) {
             try (Statement s = connection.createStatement()) {
                 s.execute(statement);
@@ -70,16 +93,14 @@ final class ContextDatabase implements AutoCloseable {
                 throw failure(statement, e);
             }
         }
-        for (String table : namesOfType("BASE TABLE").values()) {
-            primaryKey(table);
-        }
+        catalog(); // rejects a table without a primary key
         rejectGeneratedIds();
     }
 
     /** The base tables, in lower case. */
     Set<String> tableNames() {
         checkOpen();
-        return namesOfType("BASE TABLE").keySet();
+        return Collections.unmodifiableSet(catalog().keySet());
     }
 
     /** The views, in lower case. */
@@ -91,7 +112,7 @@ final class ContextDatabase implements AutoCloseable {
     /** Inserts rows given as column-to-value maps. The table name is matched ignoring case. */
     void insertRows(String table, List<Map<String, Object>> rows) {
         checkOpen();
-        String name = actualName(table);
+        String name = table(table).name;
         for (Map<String, Object> row : rows) {
             String values = row.isEmpty() ? " DEFAULT VALUES"
                     : " (" + row.keySet().stream().map(ContextDatabase::quote).collect(Collectors.joining(", "))
@@ -165,27 +186,42 @@ final class ContextDatabase implements AutoCloseable {
         }
     }
 
+    /**
+     * Reads a table. Call after {@link #commit()}: if the table is not stored in canonical order, it
+     * is rewritten in that order, and the rewrite commits. The rewrite does not make anything dirty.
+     */
     TableImage readTable(String table) {
         checkOpen();
-        String name = actualName(table);
-        List<String> key = primaryKey(name);
-        String sql = "SELECT * FROM " + quote(name);
+        Table info = table(table);
+        String sql = "SELECT _ROWID_, * FROM " + quote(info.name);
+        Rows rows;
         try (Statement s = connection.createStatement(); ResultSet result = s.executeQuery(sql)) {
-            Rows rows = read(result);
-            int[] keyIndices = key.stream().mapToInt(rows.columns()::indexOf).toArray();
-            List<Object[]> sorted = new ArrayList<>(rows.rows());
-            sorted.sort((a, b) -> SqlValues.ROW_ORDER.compare(pick(a, keyIndices), pick(b, keyIndices)));
-            return new TableImage(name, rows.columns(), sorted);
+            rows = read(result);
         } catch (SQLException e) {
             throw failure(sql, e);
         }
+        // the first column is the row id, which tells the storage order
+        int[] key = info.primaryKey.stream().mapToInt(rows.columns()::indexOf).toArray();
+        int[] values = IntStream.range(1, rows.columns().size()).toArray();
+        List<Object[]> sorted = new ArrayList<>(rows.rows());
+        sorted.sort((a, b) -> SqlValues.ROW_ORDER.compare(pick(a, key), pick(b, key)));
+        TableImage image = new TableImage(info.name, rows.columns().subList(1, rows.columns().size()),
+                sorted.stream().map(row -> pick(row, values)).collect(Collectors.toList()));
+        if (!IntStream.range(1, sorted.size()).allMatch(i -> (Long) sorted.get(i - 1)[0] < (Long) sorted.get(i)[0])) {
+            // take note of what is already dirty: the new counters become the baseline
+            pending.addAll(changedSinceBaseline(counters()));
+            write(List.of(image));
+            baseline = counters();
+        }
+        return image;
     }
 
+    /** Reads all tables, as {@link #readTable} does. */
     ContextImage readAll() {
         checkOpen();
         List<TableImage> tables = new ArrayList<>();
-        for (String table : namesOfType("BASE TABLE").values()) {
-            tables.add(readTable(table));
+        for (Table table : catalog().values()) {
+            tables.add(readTable(table.name));
         }
         return new ContextImage(tables);
     }
@@ -197,23 +233,10 @@ final class ContextDatabase implements AutoCloseable {
      */
     void load(ContextImage target, ContextImage loaded) {
         checkOpen();
-        executeInternal("SET REFERENTIAL_INTEGRITY FALSE");
-        boolean done = false;
-        try {
-            for (Map.Entry<String, TableImage> table : target.tables().entrySet()) {
-                if (loaded == null || loaded.tables().get(table.getKey()) != table.getValue()) {
-                    reload(table.getValue());
-                }
-            }
-            commit();
-            done = true;
-        } finally {
-            // must precede switching integrity checks back on, which commits
-            if (!done) {
-                rollback();
-            }
-            executeInternal("SET REFERENTIAL_INTEGRITY TRUE");
-        }
+        write(target.tables().entrySet().stream()
+                .filter(table -> loaded == null || loaded.tables().get(table.getKey()) != table.getValue())
+                .map(Map.Entry::getValue)
+                .collect(Collectors.toList()));
         baseline = counters();
         pending.clear();
     }
@@ -231,14 +254,34 @@ final class ContextDatabase implements AutoCloseable {
         }
     }
 
+    /**
+     * Replaces the content of the tables, without integrity checks and cascades, and commits.
+     * On failure the content is not changed.
+     */
+    private void write(List<TableImage> tables) {
+        executeInternal("SET REFERENTIAL_INTEGRITY FALSE");
+        boolean done = false;
+        try {
+            tables.forEach(this::reload);
+            connection.commit();
+            done = true;
+        } catch (SQLException e) {
+            throw new IllegalStateException("Commit failed: " + e.getMessage(), e);
+        } finally {
+            // must precede switching integrity checks back on, which commits
+            if (!done) {
+                rollback();
+            }
+            executeInternal("SET REFERENTIAL_INTEGRITY TRUE");
+        }
+    }
+
+    /** Deletes the table's rows and inserts the image's, in their order. */
     private void reload(TableImage table) {
-        String name = actualName(table.name());
-        // computed columns cannot be assigned; H2 computes them again
-        Set<String> computed = new LinkedHashSet<>(strings(
-                "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?"
-                        + " AND IS_GENERATED = 'ALWAYS'", SCHEMA, name));
+        Table info = table(table.name());
+        String name = info.name;
         int[] assigned = IntStream.range(0, table.columns().size())
-                .filter(i -> !computed.contains(table.columns().get(i))).toArray();
+                .filter(i -> !info.computed.contains(table.columns().get(i))).toArray();
         String columns = Arrays.stream(assigned)
                 .mapToObj(i -> quote(table.columns().get(i))).collect(Collectors.joining(", "));
         executeInternal("DELETE FROM " + quote(name));
@@ -301,12 +344,24 @@ final class ContextDatabase implements AutoCloseable {
         return names;
     }
 
-    private String actualName(String table) {
-        String name = namesOfType("BASE TABLE").get(table.toLowerCase(Locale.ROOT));
-        if (name == null) {
-            throw new IllegalArgumentException("There is no table '" + table + "'");
+    private Map<String, Table> catalog() {
+        if (catalog == null) {
+            Map<String, Table> tables = new LinkedHashMap<>();
+            namesOfType("BASE TABLE").forEach((key, name) -> tables.put(key, new Table(name, primaryKey(name),
+                    new LinkedHashSet<>(strings("SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS"
+                            + " WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND IS_GENERATED = 'ALWAYS'", SCHEMA, name)))));
+            catalog = tables;
         }
-        return name;
+        return catalog;
+    }
+
+    /** The table of that name, ignoring case. */
+    private Table table(String name) {
+        Table table = catalog().get(name.toLowerCase(Locale.ROOT));
+        if (table == null) {
+            throw new IllegalArgumentException("There is no table '" + name + "'");
+        }
+        return table;
     }
 
     /** The primary key columns of the table, in key order. */
