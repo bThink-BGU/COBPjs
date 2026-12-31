@@ -1,0 +1,117 @@
+package il.ac.bgu.cs.bp.bpjs.context;
+
+import il.ac.bgu.cs.bp.bpjs.BPjs;
+import il.ac.bgu.cs.bp.bpjs.model.BProgram;
+import il.ac.bgu.cs.bp.bpjs.model.ResourceBProgram;
+import il.ac.bgu.cs.bp.bpjs.model.StorageModificationStrategy;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.WeakHashMap;
+
+/** A b-program of JS resources with a context. */
+public class ContextBProgram extends ResourceBProgram implements AutoCloseable {
+
+    public static final String STORE_KEY = "COBP.context";
+
+    private static final List<String> LIBRARIES = List.of("base.js", "context.js");
+
+    /** The ctx_proxy of each installed b-program. */
+    private static final Map<BProgram, ContextJsProxy> PROXIES = Collections.synchronizedMap(new WeakHashMap<>());
+
+    static {
+        BPjs.registerStubberFactory(ContextProxyStubber::new);
+    }
+
+    private final ContextEngine engine;
+
+    public ContextBProgram(String aResourceName) {
+        this(Collections.singletonList(aResourceName));
+    }
+
+    public ContextBProgram(String... resourceNames) {
+        this(List.of(resourceNames));
+    }
+
+    public ContextBProgram(Collection<String> someResourceNames) {
+        this(someResourceNames, String.join("+", someResourceNames));
+    }
+
+    public ContextBProgram(Collection<String> someResourceNames, String aName) {
+        super(withLibraries(someResourceNames), aName, null);
+        engine = install(this, false);
+    }
+
+    /** Attaches the context layer to any b-program that has not been set up yet. */
+    public static ContextEngine install(BProgram bprog, boolean addLibrarySources) {
+        if (bprog.getGlobalScope() != null) {
+            throw new IllegalStateException("The context must be installed before the b-program is set up");
+        }
+        if (PROXIES.containsKey(bprog)) {
+            throw new IllegalStateException("The context is already installed in this b-program");
+        }
+        ContextEngine engine = new ContextEngine();
+        ContextJsProxy proxy = new ContextJsProxy(engine);
+        PROXIES.put(bprog, proxy);
+        bprog.setSyncSnapshotHook(new ContextHook(engine));
+        bprog.setStorageModificationStrategy(new ContextStorageStrategy());
+        bprog.putInGlobalScope("ctx_proxy", proxy);
+        if (addLibrarySources) {
+            LIBRARIES.forEach(library -> bprog.prependSource(source(library)));
+        }
+        return engine;
+    }
+
+    /** The engine of a b-program the context was installed in, or null. */
+    static ContextEngine engineOf(BProgram bprog) {
+        ContextJsProxy proxy = PROXIES.get(bprog);
+        return proxy == null ? null : proxy.engine;
+    }
+
+    static ContextJsProxy proxyOf(BProgram bprog) {
+        return PROXIES.get(bprog);
+    }
+
+    public ContextEngine getEngine() {
+        return engine;
+    }
+
+    @Override
+    public void close() {
+        engine.close();
+    }
+
+    @Override
+    public void setStorageModificationStrategy(StorageModificationStrategy storageModificationStrategy) {
+        // the context has rules about the store, which another strategy would not keep
+        if (!(storageModificationStrategy instanceof ContextStorageStrategy)) {
+            throw new UnsupportedOperationException(
+                    "Cannot change the StorageModificationStrategy in ContextBProgram");
+        }
+        super.setStorageModificationStrategy(storageModificationStrategy);
+    }
+
+    private static Collection<String> withLibraries(Collection<String> resourceNames) {
+        List<String> all = new ArrayList<>(LIBRARIES);
+        all.addAll(resourceNames);
+        return all;
+    }
+
+    private static String source(String resource) {
+        try (InputStream in = ContextBProgram.class.getResourceAsStream("/" + resource)) {
+            if (in == null) {
+                throw new IllegalStateException("Resource '" + resource + "' not found");
+            }
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+}
