@@ -1,7 +1,10 @@
 package il.ac.bgu.cs.bp.bpjs.context;
 
 import il.ac.bgu.cs.bp.bpjs.analysis.DfsBProgramVerifier;
+import il.ac.bgu.cs.bp.bpjs.analysis.ExecutionTraceInspections;
 import il.ac.bgu.cs.bp.bpjs.analysis.VerificationResult;
+import il.ac.bgu.cs.bp.bpjs.analysis.violations.DeadlockViolation;
+import il.ac.bgu.cs.bp.bpjs.analysis.violations.Violation;
 import il.ac.bgu.cs.bp.bpjs.model.BEvent;
 import il.ac.bgu.cs.bp.bpjs.model.BProgramSyncSnapshot;
 import il.ac.bgu.cs.bp.bpjs.model.BThreadSyncSnapshot;
@@ -11,8 +14,8 @@ import il.ac.bgu.cs.bp.bpjs.model.eventselection.SimpleEventSelectionStrategy;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.OutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -30,22 +33,26 @@ import java.util.stream.Collectors;
 
 import static il.ac.bgu.cs.bp.bpjs.context.TestSupport.runEvents;
 import static il.ac.bgu.cs.bp.bpjs.context.TestSupport.verify;
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** The example programs run and can be verified. */
 class ExamplesTest {
 
-    private static final Set<String> END_OF_GAME = Set.of("OWin", "XWin", "Draw");
+    /** How a game may end: the strategy of O does not let X win. */
+    private static final Set<String> END_OF_GAME = Set.of("OWin", "Draw");
 
     /**
-     * Runs an action without its standard output, which the sample program's b-threads log to. A log level does
-     * not do that, since BPjs gives the b-threads of a verification a logger of their own.
+     * Runs an action and collects its standard output, which the sample program's b-threads log to, instead of
+     * printing it. A log level does not silence them, since BPjs gives the b-threads of a verification a logger of
+     * their own.
      */
-    private static <T> T quietly(Supplier<T> action) {
+    private static <T> T capturing(ByteArrayOutputStream output, Supplier<T> action) {
         PrintStream original = System.out;
-        System.setOut(new PrintStream(OutputStream.nullOutputStream()));
+        System.setOut(new PrintStream(output, true, StandardCharsets.UTF_8));
         try {
             return action.get();
         } finally {
@@ -60,15 +67,26 @@ class ExamplesTest {
         return bprog;
     }
 
-    /** Selects as its superclass does, up to a number of events, and keeps the names of the live copies. */
+    /**
+     * Selects as its superclass does, up to a number of events, and keeps the names of the live copies and the
+     * last snapshot it was asked about.
+     */
     private static final class Recorder extends SimpleEventSelectionStrategy {
         private final int limit;
         private final Set<String> liveCopies = new TreeSet<>();
         private int selected;
+        private BProgramSyncSnapshot last;
 
         Recorder(long seed, int limit) {
             super(seed);
             this.limit = limit;
+        }
+
+        /** Also asked about the last snapshot of a run, from which nothing can be selected. */
+        @Override
+        public Set<BEvent> selectableEvents(BProgramSyncSnapshot bpss) {
+            last = bpss;
+            return super.selectableEvents(bpss);
         }
 
         @Override
@@ -90,7 +108,9 @@ class ExamplesTest {
         try (ContextBProgram bprog = new ContextBProgram(Example.SampleProgram.getResourcesNames())) {
             Recorder recorder = bprog.setEventSelectionStrategy(new Recorder(1L, 100));
 
-            List<BEvent> events = quietly(() -> runEvents(bprog));
+            ByteArrayOutputStream log = new ByteArrayOutputStream();
+
+            List<BEvent> events = capturing(log, () -> runEvents(bprog));
 
             List<String> trace = events.stream()
                     .map(e -> e.getData() == null ? e.getName() : e.getName() + " " + e.getData())
@@ -103,15 +123,28 @@ class ExamplesTest {
                     "Live copy: do something with b objects [a5]",
                     "Live copy: do something with b objects with hahaData smaller than 5 [a3]"),
                     recorder.liveCopies);
+            // the b-thread "test" logs the row it read with a join
+            String printed = log.toString(StandardCharsets.UTF_8);
+            assertTrue(printed.contains("entity with id \"a5\": {id: a5, hahaData: 5, ownerName: Alice}"), printed);
+            // doB marks the rows with hahaData smaller than 5 first, so a5 is done only if doB came before a3 was
+            ContextImage image = (ContextImage) recorder.last.getDataStore().get(ContextBProgram.STORE_KEY);
+            List<List<Object>> done = bprog.getEngine()
+                    .select(image, "SELECT id, done FROM b ORDER BY id", ParamSource.NONE).rows().stream()
+                    .map(List::of)
+                    .collect(Collectors.toList());
+            assertEquals(List.of(
+                    List.of("a3", true),
+                    List.of("a5", trace.indexOf("doB") < trace.indexOf("haha 3"))), done, trace::toString);
         }
     }
 
     @Test
-    void sampleProgramVerifiesToCompletion() {
+    void sampleProgramVerifiesToCompletion() throws IOException {
         try (ContextBProgram bprog = new ContextBProgram(Example.SampleProgram.getResourcesNames())) {
-            VerificationResult result = quietly(() -> verify(bprog));
+            VerificationResult result = capturing(new ByteArrayOutputStream(), () -> verify(bprog));
 
-            assertFalse(result.isViolationFound(), () -> result.getViolation().orElseThrow().describe());
+            record("SampleProgram", result, Path.of("target", "sample-verdict.txt"));
+            assertNoViolation(result);
         }
     }
 
@@ -151,6 +184,7 @@ class ExamplesTest {
             VerificationResult result = verify(bprog);
 
             record("HotCold", result, Path.of("target", "hotcold-verdict.txt"));
+            assertNoViolation(result);
         }
     }
 
@@ -187,6 +221,9 @@ class ExamplesTest {
                 events::toString);
     }
 
+    /**
+     * The default inspections stop at the first game that ends: its end blocks every event, which is a deadlock.
+     */
     @Test
     @Timeout(value = 10, unit = TimeUnit.MINUTES)
     void ticTacToeVerifiesToCompletion() throws Exception {
@@ -197,7 +234,41 @@ class ExamplesTest {
             VerificationResult result = verifier.verify(bprog);
 
             record("TicTacToe", result, Path.of("target", "ttt-verdict.txt"));
+            assertTrue(result.isViolationFound(), "the end of a game is a deadlock");
+            Violation violation = result.getViolation().orElseThrow();
+            assertInstanceOf(DeadlockViolation.class, violation, violation::describe);
+            List<String> events = violation.getCounterExampleTrace().getNodes().stream()
+                    .flatMap(node -> node.getEvent().stream())
+                    .map(BEvent::getName)
+                    .collect(Collectors.toList());
+            assertTrue(END_OF_GAME.contains(events.get(events.size() - 1)), events::toString);
         }
+    }
+
+    /**
+     * Explores every game, past the deadlock at its end: no game lets X win or O miss a win. Both are failed
+     * assertions of bl.js.
+     */
+    @Test
+    @Timeout(value = 10, unit = TimeUnit.MINUTES)
+    void ticTacToeFullExplorationFindsNoXWin() throws Exception {
+        try (ContextBProgram bprog = ticTacToeWithSimulatedX()) {
+            DfsBProgramVerifier verifier = new DfsBProgramVerifier();
+            verifier.setMaxTraceLength(2000);
+            verifier.addInspection(ExecutionTraceInspections.FAILED_ASSERTIONS);
+
+            VerificationResult result = verifier.verify(bprog);
+
+            record("TicTacToe, all games", result, Path.of("target", "ttt-full-verdict.txt"));
+            assertNoViolation(result);
+            assertAll(
+                    () -> assertEquals(3094, result.getScannedStatesCount(), "states"),
+                    () -> assertEquals(3165, result.getScannedEdgesCount(), "edges"));
+        }
+    }
+
+    private static void assertNoViolation(VerificationResult result) {
+        assertFalse(result.isViolationFound(), () -> result.getViolation().orElseThrow().describe());
     }
 
     /** Writes the verdict to a file, prints the size of the verification, and checks that it explored. */

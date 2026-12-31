@@ -12,7 +12,7 @@ ctx.schema(`
  * Populate initial contextual data
  */
 ctx.populate('owner', [
-  {id: 'id', name: 'type'}
+  {id: 'alice', name: 'Alice'}
   // more rows...
 ])
 
@@ -20,15 +20,20 @@ ctx.populate('owner', [
  * Define what will happen when event 'haha' is selected.
  * The effect is an SQL statement, and :data is the data of the event.
  */
-ctx.effect('haha', `INSERT INTO b(id, hahaData, owner, done) VALUES ('a' || CAST(:data AS INT), :data, 'id', FALSE)`)
+ctx.effect('haha', `INSERT INTO b(id, hahaData, owner, done) VALUES ('a' || CAST(:data AS INT), :data, 'alice', FALSE)`)
 
 /**
  * Define what will happen when event 'doB' is selected.
  * The effect is a function, which can read the context and change it.
  */
 ctx.effect('doB', function (db, e) {
-  db.query(`SELECT id FROM b WHERE NOT done ORDER BY id`)
-    .forEach(row => db.exec(`UPDATE b SET done = TRUE WHERE id = :id`, row))
+  // a function and not an SQL string, since which statement runs depends on what it reads
+  const small = db.query(`SELECT id FROM b WHERE NOT done AND hahaData < 5`)
+  if (small.length > 0) {
+    db.exec(`UPDATE b SET done = TRUE WHERE hahaData < 5`)
+  } else {
+    db.exec(`UPDATE b SET done = TRUE`)
+  }
 })
 
 /**

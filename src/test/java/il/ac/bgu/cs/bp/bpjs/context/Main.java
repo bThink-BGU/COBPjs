@@ -4,19 +4,20 @@ import il.ac.bgu.cs.bp.bpjs.analysis.DfsBProgramVerifier;
 import il.ac.bgu.cs.bp.bpjs.analysis.listeners.PrintDfsVerifierListener;
 import il.ac.bgu.cs.bp.bpjs.execution.BProgramRunner;
 import il.ac.bgu.cs.bp.bpjs.execution.listeners.PrintBProgramRunnerListener;
-import il.ac.bgu.cs.bp.bpjs.model.BProgram;
 
 import java.io.IOException;
 import java.text.MessageFormat;
 
 public class Main {
-  private static BProgram bprog;
+  private static ContextBProgram bprog;
   private static Example example = Example.TicTacToeWithoutUI;
 
   public static void main(final String[] args) throws IOException {
     createBProgam(args);
-    runProgram();
-//    verifyProgram();
+    try (ContextBProgram program = bprog) {
+      runProgram();
+//      verifyProgram();
+    }
   }
 
   private static void createBProgam(String[] args) {
@@ -72,6 +73,8 @@ public class Main {
         System.out.println("No violation found");
     } catch (Exception e) {
       e.printStackTrace();
+      // exiting skips the close in main
+      bprog.close();
       System.exit(1);
     }
   }

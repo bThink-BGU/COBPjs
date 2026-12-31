@@ -7,6 +7,7 @@ import il.ac.bgu.cs.bp.bpjs.execution.listeners.BProgramRunnerListenerAdapter;
 import il.ac.bgu.cs.bp.bpjs.model.BEvent;
 import il.ac.bgu.cs.bp.bpjs.model.BProgram;
 import il.ac.bgu.cs.bp.bpjs.model.BProgramSyncSnapshot;
+import il.ac.bgu.cs.bp.bpjs.model.SafetyViolationTag;
 import il.ac.bgu.cs.bp.bpjs.model.StringBProgram;
 import il.ac.bgu.cs.bp.bpjs.model.eventselection.EventSelectionResult;
 import il.ac.bgu.cs.bp.bpjs.model.eventselection.SimpleEventSelectionStrategy;
@@ -43,13 +44,18 @@ final class TestSupport {
         return runEvents(bprog).stream().map(BEvent::getName).collect(Collectors.toList());
     }
 
-    /** The selected events, in order. Fails if the run reports an error. */
+    /** The selected events, in order. Fails if the run reports an error or a failed assertion. */
     static List<BEvent> runEvents(BProgram bprog) {
         List<BEvent> events = new ArrayList<>();
         List<Exception> errors = new ArrayList<>();
-        run(bprog, events, errors);
+        List<SafetyViolationTag> failedAssertions = new ArrayList<>();
+        run(bprog, events, errors, failedAssertions);
         if (!errors.isEmpty()) {
             throw new AssertionError("The run failed: " + errors.get(0).getMessage(), errors.get(0));
+        }
+        if (!failedAssertions.isEmpty()) {
+            throw new AssertionError("The run failed an assertion: " + failedAssertions.get(0).getMessage()
+                    + ", after " + events);
         }
         return events;
     }
@@ -57,19 +63,25 @@ final class TestSupport {
     /** Runs a program that is expected to fail, and returns the one error its listener got. */
     static Exception runToError(BProgram bprog) {
         List<Exception> errors = new ArrayList<>();
-        run(bprog, new ArrayList<>(), errors);
+        run(bprog, new ArrayList<>(), errors, new ArrayList<>());
         if (errors.size() != 1) {
             throw new AssertionError("One error was expected, but got " + errors);
         }
         return errors.get(0);
     }
 
-    private static void run(BProgram bprog, List<BEvent> events, List<Exception> errors) {
+    private static void run(BProgram bprog, List<BEvent> events, List<Exception> errors,
+            List<SafetyViolationTag> failedAssertions) {
         BProgramRunner runner = new BProgramRunner(bprog);
         runner.addListener(new BProgramRunnerListenerAdapter() {
             @Override
             public void eventSelected(BProgram bp, BEvent theEvent) {
                 events.add(theEvent);
+            }
+
+            @Override
+            public void assertionFailed(BProgram bp, SafetyViolationTag theFailedAssertion) {
+                failedAssertions.add(theFailedAssertion);
             }
 
             @Override
