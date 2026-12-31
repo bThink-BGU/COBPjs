@@ -1,7 +1,7 @@
 # COBPjs on a SQL context: design
 
 Date: 2026-12-31
-Status: approach approved by the owner on 2026-12-31; reviewer check done; two owner questions open (marked OPEN)
+Status: approved by the owner on 2026-12-31; reviewer check done; the two owner questions are answered (BPjs base, second live copy) and `ctx.freeze` was added at the owner's request
 
 ## 1. Intent
 
@@ -75,8 +75,9 @@ updated with SQL written inside the program's JS files.
 
 - Java 11 source level, as BPjs.
 - BPjs plus the hook described in section 6. Today COBPjs pins BPjs 0.13.0;
-  it moves to the new build. OPEN: which BPjs commit the hook branch starts
-  from (see section 9). The hook build is installed under its own Maven
+  it moves to the new build. The hook branch starts from the tip of
+  `249-compact-visited-state-store` (owner's decision: that work is about to
+  be merged into `develop`; see section 9). The hook build is installed under its own Maven
   version, `0.15.0-cobp-hook`, so it never overwrites an existing BPjs jar.
 - Rhino 1.9.1, as shipped by BPjs.
 - The user's rule for this machine: shell commands run in PowerShell.
@@ -202,6 +203,7 @@ Read calls. Allowed in b-threads and in effect functions.
 | `ctx.runQuery(name)` | The current results of a defined query, as an array of read-only rows. |
 | `ctx.runQuery(selectSql, params?)` | Run a `SELECT` against the current context. Anything that is not a read is rejected. |
 | `ctx.isActive(seed)` | Whether the seed is still a result of its query. |
+| `ctx.freeze(seedOrRow)` | A read-only value copy of the seed's current values. It never changes afterwards. |
 
 Inside an effect function only:
 
@@ -262,15 +264,25 @@ now harmless.
 - A live copy whose function returned is not restarted while its result
   stays. If the result leaves and later returns, a new live copy starts.
 - With `endWithContext: false` the live copy is left alone when its result
-  leaves. OPEN: if the result returns while that copy is still alive, a new
-  live copy starts next to it, as in the paper (LC' = LC'run U LC'new). Two
+  leaves. If the result returns while that copy is still alive, a new
+  live copy starts next to it, as in the paper (LC' = LC'run U LC'new;
+  confirmed by the owner). Two
   copies that reach the same state are merged by BPjs. Only CBTs that end
   with their context are ever looked up by name.
 
 **Seeds and rows**
 
 - The seed is a read-only view of its result that always shows the current
-  values. It stores only the query name and the identity.
+  values. It stores only the query name and the identity. Example: a CBT
+  bound to "every cell" whose live copy started while `cell.value` was null
+  reads `'X'` from `cell.value` once an effect has set it.
+- The seed stays live for the whole life of its live copy, including after
+  the snapshot that holds it was copied, or serialized and read back, in
+  either serialization mode.
+- `ctx.freeze(seed)` returns a frozen copy: the seed's values at the moment
+  of the call, as a read-only row that later effects do not change. It keeps
+  its values through copying and serialization. Freezing a row returns the
+  row itself. Freezing a seed whose result has left the context throws.
 - If the result has left the context (possible only with
   `endWithContext: false`), the identity columns stay readable and any other
   column throws.
@@ -470,6 +482,10 @@ verifying where it applies):
 15. The scenarios of the existing tests (`activeOnlyIfInContext`,
     `activeOnlyIfInContext_2Contexts`, `alwaysOffContext`,
     `checkingPriority`, `noOneInContext`) rewritten for the new API.
+16. Live and frozen: a seed read after an effect shows the new value while a
+    copy frozen before the effect shows the old one; both still hold after
+    the snapshot is copied and after a portable round trip made between the
+    freeze and the effect.
 
 Ported examples: TicTacToe (including `verification.js`), HotCold,
 SampleProgram. Each runs, and verification of each runs to completion.
@@ -502,9 +518,10 @@ as it stands, the report says so and gives the new numbers alone.
   (`pom.xml`, `base.js`, `CliRunner`, the examples to port, the licence, the
   CI workflows) are brought over from `master` as the work needs them.
 - The BPjs hook happens on a new branch in a separate worktree of the local
-  BPjs repository. OPEN: the starting commit. Recommended: the tip of
-  `249-compact-visited-state-store`, because its verifier (states kept as
-  bytes and rebuilt later) is the model sections 7.5 and 8 must hold under. It is installed into the local Maven repository so COBPjs
+  BPjs repository. It starts from the tip of
+  `249-compact-visited-state-store` (owner's decision). Its verifier (states kept as
+  bytes and rebuilt later) is the model sections 7.5 and 8 must hold under.
+  The build is installed into the local Maven repository so COBPjs
   can depend on it. Nothing is pushed or published.
 - COBPjs version becomes 0.7.0.
 - The README is rewritten for the new API.
@@ -551,3 +568,6 @@ as it stands, the report says so and gives the new numbers alone.
     than one.
 11. `Chess` and `evolvedTTT*.js` are removed rather than ported.
 12. Version 0.7.0.
+13. The frozen copy is made with `ctx.freeze(seed)` (the owner asked for the
+    ability; the name and the "throws when the result has left" rule are the
+    designer's).

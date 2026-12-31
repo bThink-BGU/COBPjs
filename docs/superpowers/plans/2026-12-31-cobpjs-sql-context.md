@@ -12,10 +12,11 @@
 
 **Execution:** subagent-driven; implementers run on Sonnet at medium effort (owner's instruction).
 
-## Assumptions still open with the owner
+## Settled with the owner
 
-- A1. The BPjs hook branch starts from the tip of `249-compact-visited-state-store`. If the owner says `develop`, only Task 1 step 1 changes.
-- A2. With `endWithContext: false`, a result that returns while its old live copy is alive starts a second copy. If the owner says "at most one", Task 6 gets one extra check before spawning.
+- A1. The BPjs hook branch starts from the tip of `249-compact-visited-state-store`, which is about to be merged into `develop`.
+- A2. With `endWithContext: false`, a result that returns while its old live copy is alive starts a second copy.
+- A3. A seed is live (it always shows the current values, also after copying and serialization), and `ctx.freeze(seed)` gives a frozen copy.
 
 ## Global Constraints
 
@@ -664,11 +665,12 @@ final class SeedRow extends ContextRow {
 // ContextJsProxy
 void defineCbt(String name, String queryName, boolean endWithContext);
 boolean isActive(Object seed);
+Object freeze(Object seedOrRow);   // a ValueRow
 // ContextHook (package-private helper)
 static String liveCopyName(String cbtName, List<Object> identity);
 ```
 
-`context.js` additions: `ctx.bthread(name, queryName, fn, options)` calls `ctx_proxy.defineCbt(name, queryName, !(options && options.endWithContext === false))` and keeps `fn` in a registry owned by `ctx`; `ctx.isActive(seed)`; and the dispatcher `__cobp_spawn__(liveCopyName, cbtName, seed)`, which calls `bthread(liveCopyName, function () { fn(seed) })` with the registered function.
+`context.js` additions: `ctx.bthread(name, queryName, fn, options)` calls `ctx_proxy.defineCbt(name, queryName, !(options && options.endWithContext === false))` and keeps `fn` in a registry owned by `ctx`; `ctx.isActive(seed)`; `ctx.freeze(seedOrRow)`; and the dispatcher `__cobp_spawn__(liveCopyName, cbtName, seed)`, which calls `bthread(liveCopyName, function () { fn(seed) })` with the registered function.
 
 Decisions:
 - `beforeStart`, after storing the image: for every CBT and every identity of its query's results (in identity order), spawn.
@@ -677,6 +679,7 @@ Decisions:
 - `SeedRow.get`: a key column is answered from the stored key. Any other column is read from `engine.results(ContextAccess.currentImage(), queryName).row(identity)`; if the identity is absent it throws a JS error `The result [<identity>] of query '<name>' is no longer in the context`. Unknown column: `NOT_FOUND`.
 - `SeedRow.getIds`: all the query's columns when a context is readable on the calling thread, the key columns otherwise (BPjs compares and prints snapshots on threads that have no b-thread).
 - `SeedRow.equals`/`hashCode`: query name and identity. `toString`: `<query>[<identity>]`. Serializable fields: query name, key columns, key values only.
+- `freeze`: a `SeedRow` gives a new `ValueRow` with all the query's columns and the values of its result in the context visible to the caller; if the identity is absent it throws the same "no longer in the context" error. A `ValueRow` is returned as it is. Anything else throws an error naming `ctx.freeze`.
 - A2 applies: no check for an existing live copy before spawning.
 
 - [ ] **Step 1: Write the failing tests** in `LiveCopiesTest`. Common `dal`:
@@ -702,6 +705,10 @@ ctx.effect('rename', `UPDATE room SET kind = :kind WHERE id = :room`)
 | `keepAliveCopySurvivesAndSeesOnlyItsKey` (6) | CBT with `{endWithContext: false}`: `sync({waitFor: Event('leave')}); let t = ''; try { room.kind } catch (e) { t = 'threw' }; sync({request: Event(room.id + ' ' + ctx.isActive(room) + ' ' + t)})`; b-thread requests leave r1 | trace `["leave", "r1 false threw"]` |
 | `joinQuerySpawnsPerPairAndEndsWhenEitherSideLeaves` (7) | add `CREATE TABLE guest(id VARCHAR PRIMARY KEY, room VARCHAR)`, two guests in `r1`; query `GuestInOccupied`: `SELECT g.id AS guest, r.id AS room FROM guest g JOIN room r ON g.room = r.id WHERE r.occupied`; CBT requests `hello <guest>@<room>` then waits forever; effect `checkout`: `DELETE FROM guest WHERE id = :id`; b-thread: after both hellos, `checkout g1`, then `leave r1`; run with `SnapshotRecorder` | both hellos selected; after `checkout` one live copy remains; after `leave` none |
 | `seedShowsCurrentValues` (8) | CBT on `Occupied`: `sync({waitFor: Event('rename')}); sync({request: Event('kind=' + room.kind)})`; b-thread requests `rename` for `r1` to `lab` | trace `["rename", "kind=lab"]` |
+| `seedOfAnUnfilteredQueryFollowsItsRow` (16) | add `ctx.query('Room.All', 'SELECT * FROM room')`; CBT on `Room.All`: `if (room.id !== 'r2') return; sync({request: Event('before=' + room.occupied)}); sync({waitFor: Event('enter')}); sync({request: Event('after=' + room.occupied)})`; b-thread waits for `before=false`, then requests `enter` for `r2` | trace `["before=false", "enter", "after=true"]` |
+| `frozenCopyKeepsItsValues` (16) | CBT on `Occupied`: `const old = ctx.freeze(room); sync({waitFor: Event('rename')}); sync({request: Event(old.kind + '>' + room.kind + ' ' + (ctx.freeze(old) === old))})`; b-thread requests `rename` for `r1` to `lab` | trace `["rename", "office>lab true"]` |
+| `frozenCopyIsReadOnly` (16) | CBT: `const old = ctx.freeze(room); try { old.kind = 'x' } catch (e) { sync({request: Event('threw')}) }` | trace `["threw"]` |
+| `freezingADepartedSeedThrows` (16) | CBT with `{endWithContext: false}`: `sync({waitFor: Event('leave')}); try { ctx.freeze(room) } catch (e) { sync({request: Event('threw')}) }`; b-thread requests leave r1 | trace `["leave", "threw"]` |
 | `writingASeedThrows` (10) | CBT: `try { room.kind = 'x' } catch (e) { sync({request: Event('threw')}) }` | trace `["threw"]` |
 | `seedCanBeEventData` | two CBTs on `Occupied`: one requests `Event('pick', room)`, the other waits for `Event('pick', room)` then requests `matched` | trace `["pick", "matched"]` |
 | `cbtInsideBThreadThrows` (10) | b-thread calls `ctx.bthread(...)` in try/catch, requests `threw` | trace `["threw"]` |
@@ -755,6 +762,7 @@ Decisions:
 | `copyKeepsTheSameImageObject` (14) | `BProgramSyncSnapshotCloner.clone(s)` | `clone.getDataStore().get(STORE_KEY)` is the same object; `clone.equals(s)` |
 | `copyContinuesIdentically` (14) | trigger the same events on the original and on a clone | same selectable events after each step; final event `kind=lab` on both |
 | `portableRoundTripContinuesIdentically` (14) | `setPortableSnapshots(true)`; `new BProgramIO(bprog)` serialize + deserialize | deserialized image `equals` the original; continuing gives the same events |
+| `seedStaysLiveAndFrozenStaysFrozenAfterRoundTrip` (16) | CBT on `Occupied`: `const old = ctx.freeze(room); sync({waitFor: Event('rename')}); sync({request: Event(old.kind + '>' + room.kind)})`; b-thread requests `rename` for `r1` to `lab`. Take the snapshot after start (before `rename`); make three continuations: a clone, a copy-mode `BProgramIO` round trip, and a portable round trip; trigger `rename` on each | on each of the three, the only selectable event afterwards is `office>lab` |
 | `stubbedBytesDoNotGrowWithTheContext` | same program with 10 rows and with 1000 rows in a second table; `BProgramIO.forCopying(bprog).serialize(s).length` | the two lengths differ by less than 64 bytes |
 | `snapshotsWithEqualSeedsAreEqual` | reach the same state by two event orders | `s1.equals(s2)` and equal `hashCode()` |
 
