@@ -1,7 +1,7 @@
 # COBPjs on a SQL context: design
 
 Date: 2026-12-31
-Status: approach approved by the owner on 2026-12-31; reviewer check pending
+Status: approach approved by the owner on 2026-12-31; reviewer check done; two owner questions open (marked OPEN)
 
 ## 1. Intent
 
@@ -74,8 +74,10 @@ updated with SQL written inside the program's JS files.
 ## 3. Constraints
 
 - Java 11 source level, as BPjs.
-- BPjs 0.15.x plus the hook described in section 6. Today COBPjs pins BPjs
-  0.13.0; it moves to the new build.
+- BPjs plus the hook described in section 6. Today COBPjs pins BPjs 0.13.0;
+  it moves to the new build. OPEN: which BPjs commit the hook branch starts
+  from (see section 9). The hook build is installed under its own Maven
+  version, `0.15.0-cobp-hook`, so it never overwrites an existing BPjs jar.
 - Rhino 1.9.1, as shipped by BPjs.
 - The user's rule for this machine: shell commands run in PowerShell.
 - Implementation is done by subagents (Sonnet, medium effort), one task at a
@@ -126,7 +128,7 @@ these sizes.
 
 ### 5.1 Data side (`dal.js`)
 
-```js
+``js
 ctx.schema(`
   CREATE TABLE piece(
     id    VARCHAR PRIMARY KEY,
@@ -161,11 +163,11 @@ ctx.effect('Promote', function (db, e) {
     db.exec(`UPDATE piece SET kind = 'Queen' WHERE id = :id`, { id: rows[0].id })
   }
 })
-```
+``
 
 ### 5.2 Behaviour side (`bl.js`)
 
-```js
+``js
 // contextual: one live copy per result of WhitePawn
 ctx.bthread('pawn advances', 'WhitePawn', function (pawn) {
   while (true) {
@@ -177,7 +179,7 @@ ctx.bthread('pawn advances', 'WhitePawn', function (pawn) {
 bthread('white moves first', function () {
   sync({ waitFor: whiteMoves, block: blackMoves })
 })
-```
+``
 
 ### 5.3 The `ctx` API
 
@@ -260,7 +262,10 @@ now harmless.
 - A live copy whose function returned is not restarted while its result
   stays. If the result leaves and later returns, a new live copy starts.
 - With `endWithContext: false` the live copy is left alone when its result
-  leaves.
+  leaves. OPEN: if the result returns while that copy is still alive, a new
+  live copy starts next to it, as in the paper (LC' = LC'run U LC'new). Two
+  copies that reach the same state are merged by BPjs. Only CBTs that end
+  with their context are ever looked up by name.
 
 **Seeds and rows**
 
@@ -287,7 +292,7 @@ now harmless.
 
 One general extension point, on a new branch of the BPjs repository.
 
-```java
+``java
 // in il.ac.bgu.cs.bp.bpjs.model
 public interface SyncSnapshotHook {
     /** Before the b-threads registered at setup run for the first time. */
@@ -296,7 +301,7 @@ public interface SyncSnapshotHook {
         before any b-thread is resumed. */
     default void afterEventSelected(BEvent selected, HookContext hc) {}
 }
-```
+``
 
 `BProgram` gets `setSyncSnapshotHook` / `getSyncSnapshotHook` (default: none).
 `BProgramSyncSnapshot.start` calls `beforeStart`; `triggerEvent` calls
@@ -312,7 +317,8 @@ split into resuming and sleeping.
 - list the b-thread snapshots;
 - remove a b-thread snapshot. It is treated like an interrupted b-thread:
   listeners get `bthreadRemoved`, its interrupt handler runs, and it does not
-  resume.
+  resume;
+- reach the global scope that belongs to this snapshot.
 
 New b-threads are registered through the existing `BProgram.registerBThread`
 and are started by the existing `executeAllAddedBThreads`.
@@ -383,6 +389,14 @@ Queries that no CBT is bound to are evaluated only when something calls
 A live copy is an ordinary BPjs b-thread whose name is built from the CBT
 name and the identity, so it is found by name when it has to be removed.
 
+When verifying, every copied snapshot carries its own copy of the program's
+global scope. The hook must therefore start live copies from the CBT
+definitions as seen through the scope of the snapshot being triggered, not
+from function references held on the Java side. Otherwise a live copy would
+run against the original global scope and a write to a global variable could
+leak between verification branches. `HookContext` exposes what is needed
+for this (section 6).
+
 ### 7.4 Which tables a query reads, which tables an effect changed
 
 Both must be exact or err on the side of "more":
@@ -395,9 +409,13 @@ Both must be exact or err on the side of "more":
 
 ### 7.5 Serialization
 
-- In-memory snapshot copies (which the verifier makes for every edge) pass
-  the context image by reference through a serialization stubber, so copying
-  costs the same whatever the context size.
+- In-memory snapshot copies and the verifier's stored states pass the context
+  image by reference through a serialization stubber, so copying costs the
+  same whatever the context size. The stub carries an id from a registry
+  owned by the context program. The registry is canonical (equal images get
+  the same id, so equal states serialize to equal bytes) and keeps every
+  image resolvable for as long as the context program lives, because the
+  verifier may rebuild a state from its bytes much later.
 - A switch on the context program selects portable mode, in which the image
   is written by value, for snapshots that leave the JVM.
 - The seed is serializable and holds only the query name and the identity.
@@ -410,7 +428,8 @@ Both must be exact or err on the side of "more":
   (sets the hook, puts the Java side in the global scope, adds the library
   sources). `DebugableContextBProgram` stays, built on it, with its current
   contract (it does not add the library sources itself).
-- `CliRunner` stays and uses the new `ContextBProgram`.
+- `CliRunner` stays. It builds its own `BProgram` from files or standard
+  input, as today, and attaches the context layer with the install method.
 - The context program is closeable and releases its database.
 
 ## 8. Testing
@@ -452,15 +471,28 @@ verifying where it applies):
     `activeOnlyIfInContext_2Contexts`, `alwaysOffContext`,
     `checkingPriority`, `noOneInContext`) rewritten for the new API.
 
-Ported examples, each runnable and verifiable: TicTacToe (including
-`verification.js`), HotCold, SampleProgram.
+Ported examples: TicTacToe (including `verification.js`), HotCold,
+SampleProgram. Each runs, and verification of each runs to completion.
+
+- On `master`, TicTacToe's `verification.js` requests `Event("X", cell)`
+  with the whole entity as data, while every rule matches on
+  `Event('X', c.location)`. The simulated X moves are therefore never seen
+  by the rules. The port fixes this (the simulated move carries the cell's
+  coordinates).
+- `SampleProgram/bl.js` contains `ctx.runQuery((e)=>null.length)`, which
+  throws by construction. It is dropped in the port.
+- The old and the new TicTacToe must agree on the verification verdict
+  (violation or not, and which kind). The test asserts that agreement, not
+  the absence of a violation.
 
 Benchmark: a small harness that reports time, states and edges for
 (a) verifying TicTacToe, (b) verifying HotCold with day and night, and
 (c) a synthetic program whose context changes on every step, at three sizes.
-The old implementation is measured first, on the current `master` with the
-BPjs version it pins, and the numbers are written to
-`docs/benchmarks.md` next to the new ones. If the old code cannot be built
+The old implementation is measured first, in a temporary worktree of
+`master` with the BPjs version it pins (0.13.0, which has to be downloaded)
+and with the one-line TicTacToe fix above applied there, so both sides
+verify the same program. Nothing is committed to `master`. The numbers are
+written to `docs/benchmarks.md` next to the new ones. If the old code cannot be built
 as it stands, the report says so and gives the new numbers alone.
 
 ## 9. Delivery
@@ -470,7 +502,9 @@ as it stands, the report says so and gives the new numbers alone.
   (`pom.xml`, `base.js`, `CliRunner`, the examples to port, the licence, the
   CI workflows) are brought over from `master` as the work needs them.
 - The BPjs hook happens on a new branch in a separate worktree of the local
-  BPjs repository. It is installed into the local Maven repository so COBPjs
+  BPjs repository. OPEN: the starting commit. Recommended: the tip of
+  `249-compact-visited-state-store`, because its verifier (states kept as
+  bytes and rebuilt later) is the model sections 7.5 and 8 must hold under. It is installed into the local Maven repository so COBPjs
   can depend on it. Nothing is pushed or published.
 - COBPjs version becomes 0.7.0.
 - The README is rewritten for the new API.
@@ -487,9 +521,15 @@ as it stands, the report says so and gives the new numbers alone.
 - How changed tables are detected and how a query's tables are found, within
   the rule of section 7.4.
 - How read-only is enforced for `ctx.runQuery` with SQL.
-- How the seed is implemented in Rhino (a Java host object or a JS object),
-  as long as section 5.4 and tests 8 and 14 hold. Equality of two b-thread
-  snapshots that hold equal seeds must come out as equal.
+- The details of the seed class, within these limits: it is a Java class
+  that implements Rhino's `Scriptable` directly. It must not extend
+  `ScriptableObject` and must not implement `Map`, `List` or `Set`,
+  because BPjs compares, hashes and prints those by reading every property
+  (`ScriptableUtils`), which would break "equal when query and identity
+  are equal" and would read columns on threads that have no current
+  b-thread. Section 5.4 and tests 8 and 14 must hold, and two b-thread
+  snapshots that hold equal seeds must compare as equal under the BPjs
+  comparison in use (`StructuralComparator` on the newer BPjs).
 - How b-thread writes to the reserved store key are rejected.
 - The H2 version and connection settings.
 - The layout of the benchmark harness.
