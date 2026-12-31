@@ -30,7 +30,8 @@ import java.util.stream.IntStream;
  * cascades and other indirect means are seen too. A counter also moves on rollback and on failed
  * statements, so a table may be reported dirty although its content did not change.
  * <p>
- * Every table must have a primary key.
+ * Every table must have a primary key. Identity columns and sequences are rejected: their counters
+ * are not part of an image, so ids must be supplied by the program.
  */
 final class ContextDatabase implements AutoCloseable {
 
@@ -57,7 +58,8 @@ final class ContextDatabase implements AutoCloseable {
     /**
      * Runs one or more statements.
      *
-     * @throws IllegalArgumentException if a statement fails, or a table has no primary key afterwards.
+     * @throws IllegalArgumentException if a statement fails, or afterwards a table has no primary key
+     *                                  or there is an identity column or a sequence.
      */
     void executeDdl(String sql) {
         checkOpen();
@@ -71,6 +73,7 @@ final class ContextDatabase implements AutoCloseable {
         for (String table : namesOfType("BASE TABLE").values()) {
             primaryKey(table);
         }
+        rejectGeneratedIds();
     }
 
     /** The base tables, in lower case. */
@@ -239,7 +242,7 @@ final class ContextDatabase implements AutoCloseable {
         String columns = Arrays.stream(assigned)
                 .mapToObj(i -> quote(table.columns().get(i))).collect(Collectors.joining(", "));
         executeInternal("DELETE FROM " + quote(name));
-        String sql = "INSERT INTO " + quote(name) + " (" + columns + ") OVERRIDING SYSTEM VALUE VALUES ("
+        String sql = "INSERT INTO " + quote(name) + " (" + columns + ") VALUES ("
                 + placeholders(assigned.length) + ")";
         try (PreparedStatement s = connection.prepareStatement(sql)) {
             for (Object[] row : table.rows()) {
@@ -249,6 +252,24 @@ final class ContextDatabase implements AutoCloseable {
             s.executeBatch();
         } catch (SQLException e) {
             throw failure(sql, e);
+        }
+    }
+
+    /** Identity columns first: each has a sequence of its own, which would be a less helpful thing to name. */
+    private void rejectGeneratedIds() {
+        rejectFirst("SELECT TABLE_NAME || '.' || COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS"
+                        + " WHERE TABLE_SCHEMA = '" + SCHEMA + "' AND IS_IDENTITY = 'YES'"
+                        + " ORDER BY TABLE_NAME, ORDINAL_POSITION",
+                "Column '%s' is an identity (auto-increment) column.");
+        rejectFirst("SELECT SEQUENCE_NAME FROM INFORMATION_SCHEMA.SEQUENCES ORDER BY SEQUENCE_NAME",
+                "'%s' is a sequence.");
+    }
+
+    private void rejectFirst(String sql, String message) {
+        List<String> found = strings(sql);
+        if (!found.isEmpty()) {
+            throw new IllegalArgumentException(String.format(message, found.get(0))
+                    + " Sequences and identity columns are not supported; ids must be supplied by the program.");
         }
     }
 
