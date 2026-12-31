@@ -15,6 +15,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.UUID;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -88,6 +89,8 @@ public final class ContextEngine implements AutoCloseable {
     }
 
     private final ReentrantLock lock = new ReentrantLock();
+    /** Tells this engine's image ids apart from those of other engines, also of other JVMs. */
+    private final UUID identity = UUID.randomUUID();
     private final ContextDatabase db = new ContextDatabase();
     private final Map<String, QueryDef> queries = new LinkedHashMap<>();
     /** By event name; the value is null for an effect that is a JS function. */
@@ -353,6 +356,10 @@ public final class ContextEngine implements AutoCloseable {
         });
     }
 
+    UUID identity() {
+        return identity;
+    }
+
     long idOf(ContextImage canonicalImage) {
         return locked(() -> {
             Long id = ids.get(canonicalImage);
@@ -527,17 +534,21 @@ public final class ContextEngine implements AutoCloseable {
     }
 
     private void runEffect(String sql, ParamSource eventData, EffectBody jsBody) {
-        if (sql != null) {
-            change(sql, eventData);
-            return;
-        }
-        Session session = new Session();
+        // for SQL effects too: reading their parameters can run JS code of the event data
         effectRunning = true;
         try {
-            jsBody.run(session);
-            session.rethrowFailure();
+            if (sql != null) {
+                change(sql, eventData);
+                return;
+            }
+            Session session = new Session();
+            try {
+                jsBody.run(session);
+                session.rethrowFailure();
+            } finally {
+                session.valid = false;
+            }
         } finally {
-            session.valid = false;
             effectRunning = false;
         }
     }

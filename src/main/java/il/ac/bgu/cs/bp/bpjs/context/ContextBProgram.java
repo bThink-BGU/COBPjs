@@ -28,6 +28,7 @@ public class ContextBProgram extends ResourceBProgram implements AutoCloseable {
 
     static {
         BPjs.registerStubberFactory(ContextProxyStubber::new);
+        BPjs.registerStubberFactory(ContextImageStubber::forProgram);
     }
 
     private final ContextEngine engine;
@@ -81,6 +82,14 @@ public class ContextBProgram extends ResourceBProgram implements AutoCloseable {
 
     public ContextEngine getEngine() {
         return engine;
+    }
+
+    /**
+     * Whether serialized snapshots carry the context in full, so that another b-program of the same program
+     * can read them, rather than a reference that only this one can resolve. Off by default.
+     */
+    public void setPortableSnapshots(boolean portable) {
+        engine.setPortableSnapshots(portable);
     }
 
     @Override
