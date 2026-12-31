@@ -5,6 +5,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -13,9 +16,16 @@ import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -155,7 +165,158 @@ class ContextEngineTest {
     @Test
     void execRejectsOtherStatements() {
         rejected(() -> engine.exec("DELETE FROM piece; TRUNCATE TABLE piece", ParamSource.NONE), "TRUNCATE");
-        assertEquals(3, engine.start().tables().get("piece").rows().size());
+        rejected(engine::start, "ctx.exec", "TRUNCATE");
+    }
+
+    @Test
+    void schemaAcceptsOnlyCreateAndAlter() {
+        rejected(() -> engine.schema("CREATE TABLE t(id INT PRIMARY KEY); SET AUTOCOMMIT TRUE"), "SET", "CREATE and ALTER");
+        // nothing ran
+        rejected(() -> engine.defineCbt("c", "none", true));
+        try (ContextEngine other = new ContextEngine()) {
+            other.schema("-- a comment\nCREATE TABLE t(id INT); ALTER TABLE t ALTER COLUMN id SET NOT NULL;"
+                    + "ALTER TABLE t ADD PRIMARY KEY(id)");
+            rejected(() -> other.schema("INSERT INTO t VALUES (1)"), "INSERT");
+        }
+    }
+
+    @Test
+    void aFailedDefinitionStopsTheStart() {
+        rejected(() -> engine.schema("CREATE SYNONYM p2 FOR piece"), "p2");
+        rejected(() -> engine.defineCbt("x", "NoSuchQuery", true), "NoSuchQuery");
+        rejected(engine::start, "ctx.schema", "'p2' is a synonym");
+        rejected(engine::start, "ctx.schema");
+        assertFalse(engine.isStarted());
+    }
+
+    @Test
+    void everyKindOfFailedDefinitionStopsTheStart() {
+        List<Consumer<ContextEngine>> failing = List.of(
+                e -> e.populate("nosuch", List.of(Map.of("id", "x"))),
+                e -> e.exec("DELETE FROM nosuch", ParamSource.NONE),
+                e -> e.defineQuery("q", "DELETE FROM piece"),
+                e -> {
+                    e.defineEffect("e", null);
+                    e.defineEffect("e", null);
+                },
+                e -> e.defineCbt("c", "NoSuchQuery", true));
+        for (Consumer<ContextEngine> definition : failing) {
+            try (ContextEngine other = new ContextEngine()) {
+                rejected(() -> definition.accept(other));
+                rejected(other::start, "failed");
+            }
+        }
+    }
+
+    @Test
+    void aFailureCaughtByTheEffectStillFailsIt() {
+        engine.defineEffect("Js", null);
+        ContextImage image = engine.start();
+        for (Consumer<ContextEngine.EffectSession> failing : List.<Consumer<ContextEngine.EffectSession>>of(
+                session -> session.exec("DELETE FROM piece WHERE id='p1'; UPDATE nosuch SET x=1", ParamSource.NONE),
+                session -> session.exec("TRUNCATE TABLE piece", ParamSource.NONE),
+                session -> session.query("SELECT * FROM nosuch", ParamSource.NONE))) {
+            rejected(() -> engine.applyEffect(image, "Js", ParamSource.NONE, session -> {
+                session.exec("DELETE FROM piece WHERE id='p2'", ParamSource.NONE);
+                try {
+                    failing.accept(session);
+                } catch (RuntimeException ignored) {
+                    // as a JS effect may do
+                }
+                session.exec("DELETE FROM piece WHERE id='k'", ParamSource.NONE);
+            }), "Js");
+            assertEquals(3, content(image).size());
+        }
+    }
+
+    @Test
+    void theOriginalErrorSurvivesAFailingRollback() {
+        engine.defineEffect("Js", null);
+        ContextImage image = engine.start();
+        BPjsRuntimeException e = rejected(() -> engine.applyEffect(image, "Js", ParamSource.NONE, session -> {
+            engine.close();
+            throw new IllegalArgumentException("boom");
+        }), "Js", "boom");
+        assertEquals("boom", e.getCause().getMessage());
+    }
+
+    static Stream<Arguments> nullArguments() {
+        return Stream.of(
+                nullCase("ctx.schema", "sql", e -> e.schema(null)),
+                nullCase("populate", "table", e -> e.populate(null, List.of())),
+                nullCase("populate", "rows", e -> e.populate("piece", null)),
+                nullCase("populate", "row", e -> e.populate("piece", Collections.singletonList(null))),
+                nullCase("ctx.exec", "sql", e -> e.exec(null, ParamSource.NONE)),
+                nullCase("ctx.exec", "params", e -> e.exec("DELETE FROM piece", null)),
+                nullCase("ctx.query", "name", e -> e.defineQuery(null, WHITE_PAWNS)),
+                nullCase("ctx.query", "sql", e -> e.defineQuery("Q", null)),
+                nullCase("ctx.effect", "eventName", e -> e.defineEffect(null, null)),
+                nullCase("ctx.bthread", "name", e -> e.defineCbt(null, "Q", true)),
+                nullCase("ctx.bthread", "queryName", e -> e.defineCbt("c", null, true)),
+                nullCase("applyEffect", "image", e -> e.applyEffect(null, "Move", ParamSource.NONE, null)),
+                nullCase("applyEffect", "eventName", e -> e.applyEffect(e.start(), null, ParamSource.NONE, null)),
+                nullCase("applyEffect", "eventData", e -> e.applyEffect(e.start(), "Move", null, null)),
+                nullCase("applyEffect", "jsBody", e -> {
+                    e.defineEffect("Js", null);
+                    e.applyEffect(e.start(), "Js", ParamSource.NONE, null);
+                }),
+                nullCase("results", "image", e -> e.results(null, "Q")),
+                nullCase("results", "queryName", e -> e.results(e.start(), null)),
+                nullCase("select", "image", e -> e.select(null, "SELECT 1", ParamSource.NONE)),
+                nullCase("select", "sql", e -> e.select(e.start(), null, ParamSource.NONE)),
+                nullCase("select", "params", e -> e.select(e.start(), "SELECT 1", null)),
+                nullCase("changes", "before", e -> e.changes(null, e.start())),
+                nullCase("changes", "after", e -> e.changes(e.start(), null)),
+                nullCase("querySql", "name", e -> e.querySql(null)),
+                nullCase("db.query", "sql", e -> inEffect(e, session -> session.query(null, ParamSource.NONE))),
+                nullCase("db.exec", "params", e -> inEffect(e, session -> session.exec("DELETE FROM piece", null))));
+    }
+
+    private static Arguments nullCase(String call, String argument, Consumer<ContextEngine> action) {
+        return Arguments.of(call, argument, action);
+    }
+
+    private static void inEffect(ContextEngine engine, ContextEngine.EffectBody body) {
+        engine.defineEffect("Js", null);
+        engine.applyEffect(engine.start(), "Js", ParamSource.NONE, body);
+    }
+
+    @ParameterizedTest(name = "{0}: {1}")
+    @MethodSource("nullArguments")
+    void nullArgumentsAreNamed(String call, String argument, Consumer<ContextEngine> action) {
+        rejected(() -> action.accept(engine), call, "'" + argument + "' is null");
+    }
+
+    @Test
+    void concurrentReadsSeeTheImageTheyAskFor() throws Exception {
+        engine.defineQuery("WhitePawn", WHITE_PAWNS);
+        engine.defineCbt("pawn", "WhitePawn", true);
+        engine.defineEffect("Capture", "DELETE FROM piece WHERE id = :id");
+        ContextImage before = engine.start();
+        ContextImage after = apply(before, "Capture", Map.of("id", "p1"));
+        ExecutorService threads = Executors.newFixedThreadPool(8);
+        try {
+            List<Future<?>> readers = new ArrayList<>();
+            for (int t = 0; t < 8; t++) {
+                int offset = t;
+                readers.add(threads.submit(() -> {
+                    for (int i = 0; i < 200; i++) {
+                        boolean old = (i + offset) % 2 == 0;
+                        ContextImage image = old ? before : after;
+                        List<List<Object>> expected = old
+                                ? List.of(List.of("p1"), List.of("p2")) : List.of(List.of("p2"));
+                        assertEquals(expected, engine.results(image, "WhitePawn").identities());
+                        assertEquals(expected,
+                                read(image, "SELECT id FROM piece WHERE kind = 'Pawn' ORDER BY id"));
+                    }
+                }));
+            }
+            for (Future<?> reader : readers) {
+                reader.get(60, TimeUnit.SECONDS);
+            }
+        } finally {
+            threads.shutdownNow();
+        }
     }
 
     @Test
@@ -265,8 +426,8 @@ class ContextEngineTest {
     }
 
     private void seats() {
-        engine.schema("CREATE TABLE seat(room VARCHAR, n INT, PRIMARY KEY(room, n));"
-                + "INSERT INTO seat VALUES ('r', 2), ('r', 1)");
+        engine.schema("CREATE TABLE seat(room VARCHAR, n INT, PRIMARY KEY(room, n))");
+        engine.exec("INSERT INTO seat VALUES ('r', 2), ('r', 1)", ParamSource.NONE);
     }
 
     @Test
@@ -341,12 +502,13 @@ class ContextEngineTest {
         engine.defineEffect("Capture", "DELETE FROM piece WHERE id = :id");
         ContextImage image = engine.start();
         List<ContextEngine.QueryChange> changes = engine.changes(image, apply(image, "Capture", Map.of("id", "k")));
-        assertEquals(2, changes.get(0).removed.size());
+        assertEquals(List.of(List.of("p1", "k"), List.of("p2", "k")), changes.get(0).removed);
     }
 
     @Test
     void queriesOnUnchangedTablesAreNotReported() {
-        engine.schema("CREATE TABLE room(id VARCHAR PRIMARY KEY); INSERT INTO room VALUES ('r1')");
+        engine.schema("CREATE TABLE room(id VARCHAR PRIMARY KEY)");
+        engine.exec("INSERT INTO room VALUES ('r1')", ParamSource.NONE);
         engine.defineQuery("Rooms", "SELECT * FROM room");
         engine.defineCbt("room", "Rooms", true);
         engine.defineEffect("Capture", "DELETE FROM piece WHERE id = :id");

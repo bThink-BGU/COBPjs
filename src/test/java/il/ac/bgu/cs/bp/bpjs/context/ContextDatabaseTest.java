@@ -376,6 +376,49 @@ class ContextDatabaseTest {
         assertEquals(List.of(List.of(1L, "X")), query(db, "SELECT ABS(id), v FROM a"));
     }
 
+    private void assertSchemaRejects(String sql, String table) {
+        try (ContextDatabase database = new ContextDatabase()) {
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                    () -> database.executeDdl(sql), sql);
+            assertTrue(e.getMessage().contains("'" + table + "'"), e.getMessage());
+            assertTrue(e.getMessage().contains("PUBLIC"), e.getMessage());
+        }
+    }
+
+    @Test
+    void tableInAnotherSchemaIsRejected() {
+        assertSchemaRejects("CREATE SCHEMA s; CREATE TABLE s.t(id INT PRIMARY KEY)", "s.t");
+        assertSchemaRejects("CREATE SCHEMA s; CREATE VIEW s.v AS SELECT 1 AS x", "s.v");
+    }
+
+    @Test
+    void temporaryTableIsRejected() {
+        for (String kind : new String[]{"TEMPORARY", "LOCAL TEMPORARY", "GLOBAL TEMPORARY"}) {
+            assertSchemaRejects("CREATE " + kind + " TABLE t(id INT PRIMARY KEY)", "PUBLIC.t");
+        }
+    }
+
+    @Test
+    void linkedTableIsRejected() throws java.sql.SQLException {
+        String url = "jdbc:h2:mem:linked_source";
+        try (java.sql.Connection source = java.sql.DriverManager.getConnection(url);
+             java.sql.Statement statement = source.createStatement()) {
+            statement.execute("CREATE TABLE T(id INT PRIMARY KEY)");
+            String link = "CREATE LINKED TABLE far('org.h2.Driver', '" + url + "', '', '', 'T')";
+            assertSchemaRejects(link, "PUBLIC.far");
+            assertSchemaRejects(link + "; ALTER TABLE far ADD PRIMARY KEY(id)", "PUBLIC.far");
+        }
+    }
+
+    @Test
+    void ddlCannotSwitchAutoCommitOn() {
+        twoTables();
+        db.executeDdl("SET AUTOCOMMIT TRUE");
+        db.execute("DELETE FROM a", ParamSource.NONE);
+        db.rollback();
+        assertEquals(1, db.readTable("a").rows().size());
+    }
+
     @Test
     void failedLoadChangesNothing() {
         twoTables();

@@ -99,18 +99,24 @@ final class ContextDatabase implements AutoCloseable {
      *
      * @throws IllegalArgumentException if a statement fails, or afterwards a table has no primary key
      *                                  or there is an identity column, a sequence, an invisible column,
-     *                                  a trigger, a synonym or a user-defined function.
+     *                                  a trigger, a synonym or a user-defined function, or anything else
+     *                                  that is not an ordinary table or a view in the schema PUBLIC.
      */
     void executeDdl(String sql) {
         checkOpen();
         catalog = null;
-        for (String statement : SqlText.splitStatements(sql)) {
-            try (Statement s = connection.createStatement()) {
-                s.execute(statement);
-            } catch (SQLException e) {
-                throw failure(statement, e);
+        try {
+            for (String statement : SqlText.splitStatements(sql)) {
+                try (Statement s = connection.createStatement()) {
+                    s.execute(statement);
+                } catch (SQLException e) {
+                    throw failure(statement, e);
+                }
             }
+        } finally {
+            disableAutoCommit(); // a statement can switch it on
         }
+        rejectUnseenTables();
         catalog(); // rejects a table without a primary key
         rejectGeneratedIds();
         rejectHiddenBehaviour();
@@ -343,6 +349,27 @@ final class ContextDatabase implements AutoCloseable {
         } catch (SQLException e) {
             throw failure(sql, e);
         }
+    }
+
+    private void disableAutoCommit() {
+        try {
+            connection.setAutoCommit(false);
+        } catch (SQLException e) {
+            throw new IllegalStateException("Cannot switch auto-commit off: " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Images hold only the ordinary tables of PUBLIC, so changes to any other table would not be part of
+     * the state. H2 calls a linked table a base table; only its storage type tells it apart.
+     */
+    private void rejectUnseenTables() {
+        rejectFirst("SELECT TABLE_SCHEMA || '.' || TABLE_NAME FROM INFORMATION_SCHEMA.TABLES"
+                        + " WHERE TABLE_SCHEMA <> 'INFORMATION_SCHEMA' AND NOT (TABLE_SCHEMA = '" + SCHEMA + "'"
+                        + " AND (TABLE_TYPE = 'VIEW' OR TABLE_TYPE = 'BASE TABLE' AND STORAGE_TYPE <> 'TABLE LINK'))"
+                        + " ORDER BY TABLE_SCHEMA, TABLE_NAME",
+                "'%s' is not supported. Only ordinary tables and views in the schema PUBLIC are; temporary"
+                        + " tables, linked tables and other schemas are not.");
     }
 
     /** Identity columns first: each has a sequence of its own, which would be a less helpful thing to name. */

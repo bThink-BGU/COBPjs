@@ -32,6 +32,7 @@ public final class ContextEngine implements AutoCloseable {
 
     private static final Set<String> READ_KEYWORDS = Set.of("SELECT", "WITH", "VALUES", "TABLE");
     private static final Set<String> CHANGE_KEYWORDS = Set.of("INSERT", "UPDATE", "DELETE", "MERGE");
+    private static final Set<String> SCHEMA_KEYWORDS = Set.of("CREATE", "ALTER");
 
     /** A contextual b-thread definition. */
     static final class CbtDef {
@@ -95,6 +96,8 @@ public final class ContextEngine implements AutoCloseable {
     /** The canonical images; an image's id is its position. */
     private final List<ContextImage> images = new ArrayList<>();
     private final Map<ContextImage, Long> ids = new HashMap<>();
+    /** The first definition that failed, which may have left part of its work behind; null if none did. */
+    private BPjsRuntimeException definitionFailure;
     /** Null until started. */
     private ContextImage initial;
     /** The image the database holds; null if unknown. */
@@ -108,44 +111,64 @@ public final class ContextEngine implements AutoCloseable {
 
     // --- definitions
 
+    /** Runs CREATE and ALTER statements. */
     public void schema(String sql) {
-        locked(() -> define("ctx.schema", () -> db.executeDdl(sql)));
+        define("ctx.schema", () -> {
+            require(sql, "ctx.schema", "sql");
+            for (String statement : SqlText.splitStatements(sql)) {
+                String keyword = SqlText.firstKeyword(statement);
+                if (!SCHEMA_KEYWORDS.contains(keyword)) {
+                    throw new BPjsRuntimeException("'" + keyword + "' is not allowed in ctx.schema:"
+                            + " only CREATE and ALTER statements define a schema");
+                }
+            }
+            db.executeDdl(sql);
+        });
     }
 
     public void populate(String table, List<Map<String, Object>> rows) {
-        locked(() -> define("populate('" + table + "')", () -> db.insertRows(table, rows)));
+        define("populate('" + table + "')", () -> {
+            require(table, "populate", "table");
+            require(rows, "populate", "rows");
+            rows.forEach(row -> require(row, "populate", "row"));
+            db.insertRows(table, rows);
+        });
     }
 
     public void exec(String sql, ParamSource params) {
-        locked(() -> define("ctx.exec", () -> change(sql, params)));
+        define("ctx.exec", () -> {
+            require(sql, "ctx.exec", "sql");
+            require(params, "ctx.exec", "params");
+            change(sql, params);
+        });
     }
 
     public void defineQuery(String name, String sql) {
-        locked(() -> {
-            checkDefining();
+        define("ctx.query", () -> {
+            require(name, "ctx.query", "name");
+            require(sql, "ctx.query", "sql");
             if (queries.containsKey(name)) {
                 throw new BPjsRuntimeException("Query '" + name + "' is already defined");
             }
             queries.put(name, new QueryDef(name, readStatement("Query '" + name + "'", sql)));
-            return null;
         });
     }
 
     /** The effect of events named eventName: SQL statements, or null for a JS function. */
     public void defineEffect(String eventName, String sqlOrNullForJsFunction) {
-        locked(() -> {
-            checkDefining();
+        define("ctx.effect", () -> {
+            require(eventName, "ctx.effect", "eventName");
             if (effects.containsKey(eventName)) {
                 throw new BPjsRuntimeException("An effect for event '" + eventName + "' is already defined");
             }
             effects.put(eventName, sqlOrNullForJsFunction);
-            return null;
         });
     }
 
     public void defineCbt(String name, String queryName, boolean endWithContext) {
-        locked(() -> {
-            checkDefining();
+        define("ctx.bthread", () -> {
+            require(name, "ctx.bthread", "name");
+            require(queryName, "ctx.bthread", "queryName");
             if (cbts.containsKey(name)) {
                 throw new BPjsRuntimeException("Contextual b-thread '" + name + "' is already defined");
             }
@@ -154,17 +177,22 @@ public final class ContextEngine implements AutoCloseable {
                         + queryName + "', which is not defined");
             }
             cbts.put(name, new CbtDef(name, queryName, endWithContext));
-            return null;
         });
     }
 
     // --- running
 
-    /** Freezes the definitions and returns the canonical initial image. Idempotent. */
+    /**
+     * Freezes the definitions and returns the canonical initial image. Idempotent. Fails if a definition
+     * failed, even if the program caught the error.
+     */
     ContextImage start() {
         return locked(() -> {
             if (initial != null) {
                 return initial;
+            }
+            if (definitionFailure != null) {
+                throw new BPjsRuntimeException(definitionFailure.getMessage(), definitionFailure.getCause());
             }
             db.commit();
             db.drainDirtyTables();
@@ -195,6 +223,7 @@ public final class ContextEngine implements AutoCloseable {
 
     /** The text of a named query, a single statement. */
     String querySql(String name) {
+        require(name, "querySql", "name");
         return locked(() -> query(name).sql);
     }
 
@@ -214,40 +243,43 @@ public final class ContextEngine implements AutoCloseable {
      * parameters; a JS function effect runs jsBody. Returns image itself when nothing changed.
      */
     ContextImage applyEffect(ContextImage image, String eventName, ParamSource eventData, EffectBody jsBody) {
+        require(image, "applyEffect", "image");
+        require(eventName, "applyEffect", "eventName");
+        require(eventData, "applyEffect", "eventData");
         return locked(() -> {
             checkStartedAndIdle();
             if (!effects.containsKey(eventName)) {
                 throw new BPjsRuntimeException("There is no effect for event '" + eventName + "'");
+            }
+            String sql = effects.get(eventName);
+            if (sql == null) {
+                require(jsBody, "applyEffect", "jsBody");
             }
             // changes() needs the results of the old image, which are cheapest to get while it is loaded
             for (CbtDef cbt : cbts.values()) {
                 results(image, cbt.query);
             }
             load(image);
-            boolean done = false;
             try {
-                runEffect(effects.get(eventName), eventData, jsBody);
+                runEffect(sql, eventData, jsBody);
                 db.commit();
                 ContextImage result = readChanges(image);
                 loaded = result;
-                done = true;
                 return result;
-            } catch (RuntimeException e) {
+            } catch (RuntimeException | Error e) {
+                discardEffect(e);
+                if (e instanceof Error) {
+                    throw (Error) e;
+                }
                 throw new BPjsRuntimeException(
                         "Effect of event '" + eventName + "' failed: " + e.getMessage(), e);
-            } finally {
-                if (!done) {
-                    db.rollback();
-                    db.drainDirtyTables();
-                    // had the effect been committed, the database would no longer hold the image
-                    loaded = null;
-                }
             }
         });
     }
-
     /** Results of a defined query for an image; cached on the image. */
     QueryResult results(ContextImage image, String queryName) {
+        require(image, "results", "image");
+        require(queryName, "results", "queryName");
         return locked(() -> {
             checkStarted();
             QueryDef query = query(queryName);
@@ -265,6 +297,9 @@ public final class ContextEngine implements AutoCloseable {
 
     /** Ad-hoc read against an image. Rejects anything that is not a single read statement. */
     Rows select(ContextImage image, String sql, ParamSource params) {
+        require(image, "select", "image");
+        require(sql, "select", "sql");
+        require(params, "select", "params");
         return locked(() -> {
             checkStartedAndIdle();
             String statement = readStatement("The read", sql);
@@ -279,6 +314,8 @@ public final class ContextEngine implements AutoCloseable {
 
     /** For every query that has a CBT and reads a table that differs between the two images. */
     List<QueryChange> changes(ContextImage before, ContextImage after) {
+        require(before, "changes", "before");
+        require(after, "changes", "after");
         return locked(() -> {
             checkStarted();
             Set<String> changed = before.tablesDifferingFrom(after);
@@ -401,25 +438,50 @@ public final class ContextEngine implements AutoCloseable {
         }
     }
 
-    /** Runs a definition that writes to the database, in a transaction of its own. */
-    private Void define(String what, Runnable action) {
-        checkDefining();
-        boolean done = false;
-        try {
-            wrapped(what, () -> {
-                action.run();
-                db.commit();
-                return null;
-            });
-            done = true;
-        } finally {
-            if (!done) {
-                db.rollback();
+    /** Runs a definition in a transaction of its own, and remembers if it failed. */
+    private void define(String call, Runnable definition) {
+        locked(() -> {
+            checkDefining();
+            boolean done = false;
+            try {
+                wrapped(call, () -> {
+                    definition.run();
+                    db.commit();
+                    return null;
+                });
+                done = true;
+            } catch (RuntimeException e) {
+                if (definitionFailure == null) {
+                    definitionFailure = new BPjsRuntimeException("The context cannot start, since a call to "
+                            + call + " failed: " + e.getMessage(), e);
+                }
+                throw e;
+            } finally {
+                if (!done) {
+                    db.rollback();
+                }
             }
-        }
-        return null;
+            return null;
+        });
     }
 
+    private static void require(Object argument, String call, String name) {
+        if (argument == null) {
+            throw new BPjsRuntimeException(call + ": argument '" + name + "' is null");
+        }
+    }
+
+    /** Undoes a failed effect. Failures to do so are attached to the effect's own error. */
+    private void discardEffect(Throwable cause) {
+        // first, so that the image is reloaded even if the rest fails, or the effect was already committed
+        loaded = null;
+        try {
+            db.rollback();
+            db.drainDirtyTables();
+        } catch (RuntimeException e) {
+            cause.addSuppressed(e);
+        }
+    }
     private static <T> T wrapped(String what, Supplier<T> action) {
         try {
             return action.get();
@@ -473,6 +535,7 @@ public final class ContextEngine implements AutoCloseable {
         effectRunning = true;
         try {
             jsBody.run(session);
+            session.rethrowFailure();
         } finally {
             session.valid = false;
             effectRunning = false;
@@ -481,11 +544,14 @@ public final class ContextEngine implements AutoCloseable {
 
     private final class Session implements EffectSession {
         private boolean valid = true;
+        /** The first failed call. It fails the effect even if the effect's body caught it. */
+        private Throwable failure;
 
         @Override
         public Rows query(String sql, ParamSource params) {
-            return locked(() -> {
-                checkValid();
+            return call(() -> {
+                require(sql, "db.query", "sql");
+                require(params, "db.query", "params");
                 String statement = readStatement("db.query", sql);
                 return wrapped("db.query", () -> db.select(statement, params));
             });
@@ -493,19 +559,38 @@ public final class ContextEngine implements AutoCloseable {
 
         @Override
         public int exec(String sql, ParamSource params) {
-            return locked(() -> {
-                checkValid();
+            return call(() -> {
+                require(sql, "db.exec", "sql");
+                require(params, "db.exec", "params");
                 return wrapped("db.exec", () -> change(sql, params));
             });
         }
 
-        private void checkValid() {
-            if (!valid) {
-                throw new IllegalStateException("db can be used only while its effect runs");
+        private <T> T call(Supplier<T> action) {
+            return locked(() -> {
+                if (!valid) {
+                    throw new IllegalStateException("db can be used only while its effect runs");
+                }
+                try {
+                    return action.get();
+                } catch (RuntimeException | Error e) {
+                    if (failure == null) {
+                        failure = e;
+                    }
+                    throw e;
+                }
+            });
+        }
+
+        private void rethrowFailure() {
+            if (failure instanceof Error) {
+                throw (Error) failure;
+            }
+            if (failure != null) {
+                throw (RuntimeException) failure;
             }
         }
     }
-
     /** The image the database holds after a committed effect on before. */
     private ContextImage readChanges(ContextImage before) {
         List<TableImage> replaced = new ArrayList<>();
