@@ -436,6 +436,13 @@ class ContextEngineTest {
     }
 
     @Test
+    void querySqlGivesTheTextOfANamedQuery() {
+        engine.defineQuery("WhitePawn", WHITE_PAWNS + ";");
+        assertEquals(WHITE_PAWNS, engine.querySql("WhitePawn"));
+        rejected(() -> engine.querySql("NoSuchQuery"), "NoSuchQuery");
+    }
+
+    @Test
     void adoptReturnsTheCanonicalInstance() throws IOException, ClassNotFoundException {
         ContextImage image = engine.start();
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
@@ -477,6 +484,7 @@ class ContextEngineTest {
                 () -> engine.isQuery("WhitePawn"),
                 engine::cbts,
                 () -> engine.cbtsOf("WhitePawn"),
+                () -> engine.querySql("WhitePawn"),
                 () -> move(image, "a2", "a3"),
                 () -> engine.results(image, "WhitePawn"),
                 () -> engine.select(image, "SELECT 1", ParamSource.NONE),

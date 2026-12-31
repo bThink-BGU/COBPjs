@@ -193,6 +193,11 @@ public final class ContextEngine implements AutoCloseable {
         return locked(() -> queries.containsKey(name));
     }
 
+    /** The text of a named query, a single statement. */
+    String querySql(String name) {
+        return locked(() -> query(name).sql);
+    }
+
     /** In definition order. */
     Collection<CbtDef> cbts() {
         return locked(() -> Collections.unmodifiableList(new ArrayList<>(cbts.values())));
@@ -245,10 +250,7 @@ public final class ContextEngine implements AutoCloseable {
     QueryResult results(ContextImage image, String queryName) {
         return locked(() -> {
             checkStarted();
-            QueryDef query = queries.get(queryName);
-            if (query == null) {
-                throw new BPjsRuntimeException("There is no query '" + queryName + "'");
-            }
+            QueryDef query = query(queryName);
             ContextImage canonical = adopt(image);
             QueryResult result = canonical.cachedResults().get(queryName);
             if (result == null) {
@@ -368,6 +370,14 @@ public final class ContextEngine implements AutoCloseable {
         } finally {
             lock.unlock();
         }
+    }
+
+    private QueryDef query(String name) {
+        QueryDef query = queries.get(name);
+        if (query == null) {
+            throw new BPjsRuntimeException("There is no query '" + name + "'");
+        }
+        return query;
     }
 
     private void checkDefining() {

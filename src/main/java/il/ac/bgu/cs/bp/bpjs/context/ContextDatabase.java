@@ -98,8 +98,8 @@ final class ContextDatabase implements AutoCloseable {
      * Runs one or more statements.
      *
      * @throws IllegalArgumentException if a statement fails, or afterwards a table has no primary key
-     *                                  or there is an identity column, a sequence, an invisible column
-     *                                  or a trigger.
+     *                                  or there is an identity column, a sequence, an invisible column,
+     *                                  a trigger, a synonym or a user-defined function.
      */
     void executeDdl(String sql) {
         checkOpen();
@@ -114,6 +114,7 @@ final class ContextDatabase implements AutoCloseable {
         catalog(); // rejects a table without a primary key
         rejectGeneratedIds();
         rejectHiddenBehaviour();
+        rejectIndirectReads();
     }
 
     /**
@@ -362,6 +363,15 @@ final class ContextDatabase implements AutoCloseable {
                 "Column '%s' is INVISIBLE. Invisible columns are not supported.");
         rejectFirst("SELECT TRIGGER_NAME FROM INFORMATION_SCHEMA.TRIGGERS ORDER BY TRIGGER_NAME",
                 "'%s' is a trigger. Triggers are not supported.");
+    }
+
+    /** A query must name every table it reads, or its cached results would not be known to be outdated. */
+    private void rejectIndirectReads() {
+        rejectFirst("SELECT SYNONYM_NAME FROM INFORMATION_SCHEMA.SYNONYMS ORDER BY SYNONYM_NAME",
+                "'%s' is a synonym. Synonyms are not supported; use the table's own name.");
+        // lists only what the schema defined, not the built-in functions
+        rejectFirst("SELECT ROUTINE_NAME FROM INFORMATION_SCHEMA.ROUTINES ORDER BY ROUTINE_NAME",
+                "'%s' is a user-defined function. User-defined functions and aggregates are not supported.");
     }
 
     private void rejectFirst(String sql, String message) {

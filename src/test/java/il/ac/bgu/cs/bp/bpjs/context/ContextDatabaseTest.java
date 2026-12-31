@@ -331,6 +331,52 @@ class ContextDatabaseTest {
     }
 
     @Test
+    void synonymIsRejected() {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> db.executeDdl("CREATE TABLE piece(id VARCHAR PRIMARY KEY); CREATE SYNONYM p2 FOR piece"));
+        assertTrue(e.getMessage().contains("'p2'"), e.getMessage());
+        assertTrue(e.getMessage().contains("synonym"), e.getMessage());
+    }
+
+    @Test
+    void aliasFunctionIsRejected() {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> db.executeDdl("CREATE ALIAS magnitude FOR 'java.lang.Math.abs(long)'"));
+        assertTrue(e.getMessage().contains("'magnitude'"), e.getMessage());
+        assertTrue(e.getMessage().contains("function"), e.getMessage());
+    }
+
+    /** An aggregate of nothing. */
+    public static final class NoAggregate implements org.h2.api.Aggregate {
+        @Override
+        public int getInternalType(int[] inputTypes) {
+            return java.sql.Types.INTEGER;
+        }
+
+        @Override
+        public void add(Object value) {
+        }
+
+        @Override
+        public Object getResult() {
+            return 0;
+        }
+    }
+
+    @Test
+    void userDefinedAggregateIsRejected() {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> db.executeDdl("CREATE AGGREGATE nothing FOR '" + NoAggregate.class.getName() + "'"));
+        assertTrue(e.getMessage().contains("'nothing'"), e.getMessage());
+    }
+
+    @Test
+    void builtInFunctionsStayUsable() {
+        setUp("CREATE TABLE a(id INT PRIMARY KEY, v VARCHAR); INSERT INTO a VALUES (-1, UPPER('x'))");
+        assertEquals(List.of(List.of(1L, "X")), query(db, "SELECT ABS(id), v FROM a"));
+    }
+
+    @Test
     void failedLoadChangesNothing() {
         twoTables();
         ContextImage before = db.readAll();
