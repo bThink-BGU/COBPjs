@@ -7,9 +7,9 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * Pure functions over SQL text. All of them are aware of string literals
- * ({@code '...'}), quoted identifiers ({@code "..."}) and comments
- * ({@code -- ...} and {@code /* ... *}{@code /}).
+ * Pure functions over SQL text, reading it as H2 does: string literals ({@code '...'} and
+ * {@code $$...$$}), quoted identifiers ({@code "..."} and {@code `...`}) and comments
+ * ({@code -- ...}, {@code // ...} and nestable {@code /* ... *}{@code /}).
  */
 final class SqlText {
 
@@ -37,20 +37,25 @@ final class SqlText {
         int codeStart = 0;
         int i = 0;
         while (i < sql.length()) {
+            char c = sql.charAt(i);
             Kind kind;
             int end;
-            if (sql.charAt(i) == '\'') {
+            if (c == '\'') {
                 kind = Kind.STRING;
                 end = endAfter(sql, "'", i + 1);
-            } else if (sql.charAt(i) == '"') {
+            } else if (c == '"' || c == '`') {
                 kind = Kind.QUOTED;
-                end = endAfter(sql, "\"", i + 1);
-            } else if (sql.startsWith("--", i)) {
+                end = endOfQuoted(sql, i);
+            } else if (sql.startsWith("$$", i) && (i == codeStart || !isWordPart(sql.codePointBefore(i)))) {
+                // inside a word, as in a$$b, the dollars are part of the identifier
+                kind = Kind.STRING;
+                end = endAfter(sql, "$$", i + 2);
+            } else if (sql.startsWith("--", i) || sql.startsWith("//", i)) {
                 kind = Kind.COMMENT;
-                end = endAfter(sql, "\n", i + 2);
+                end = endOfLine(sql, i + 2);
             } else if (sql.startsWith("/*", i)) {
                 kind = Kind.COMMENT;
-                end = endAfter(sql, "*/", i + 2);
+                end = endOfBlockComment(sql, i);
             } else {
                 i++;
                 continue;
@@ -58,7 +63,7 @@ final class SqlText {
             if (codeStart < i) {
                 result.add(new Segment(Kind.CODE, codeStart, i));
             }
-            // An escaped quote ('' or "") simply yields two adjacent segments of the same kind.
+            // An escaped quote ('') in a string literal simply yields two adjacent STRING segments.
             result.add(new Segment(kind, i, end));
             i = end;
             codeStart = end;
@@ -73,6 +78,46 @@ final class SqlText {
     private static int endAfter(String sql, String terminator, int from) {
         int found = sql.indexOf(terminator, from);
         return found < 0 ? sql.length() : found + terminator.length();
+    }
+
+    /** The position after the quoted identifier that opens at {@code open}; a doubled quote does not close it. */
+    private static int endOfQuoted(String sql, int open) {
+        String quote = sql.substring(open, open + 1);
+        int end = endAfter(sql, quote, open + 1);
+        while (sql.startsWith(quote, end)) {
+            end = endAfter(sql, quote, end + 1);
+        }
+        return end;
+    }
+
+    /** The position of the line break that ends a line comment, or the end of the text. */
+    private static int endOfLine(String sql, int from) {
+        int i = from;
+        while (i < sql.length() && sql.charAt(i) != '\n' && sql.charAt(i) != '\r') {
+            i++;
+        }
+        return i;
+    }
+
+    /** The position after the block comment that opens at {@code open}, counting nested comments. */
+    private static int endOfBlockComment(String sql, int open) {
+        int depth = 0;
+        int i = open;
+        while (i < sql.length()) {
+            if (sql.startsWith("/*", i)) {
+                depth++;
+                i += 2;
+            } else if (sql.startsWith("*/", i)) {
+                depth--;
+                i += 2;
+                if (depth == 0) {
+                    return i;
+                }
+            } else {
+                i++;
+            }
+        }
+        return sql.length();
     }
 
     /** Splits on {@code ;} outside literals and comments. Statements are trimmed; empty ones are dropped. */
@@ -119,11 +164,12 @@ final class SqlText {
                     result.add(word.toLowerCase(Locale.ROOT));
                 }
             } else if (segment.kind == Kind.QUOTED) {
+                String quote = sql.substring(segment.start, segment.start + 1);
                 String name = sql.substring(segment.start + 1, segment.end);
-                if (name.endsWith("\"")) {
+                if (name.endsWith(quote)) {
                     name = name.substring(0, name.length() - 1);
                 }
-                result.add(name.toLowerCase(Locale.ROOT));
+                result.add(name.replace(quote + quote, quote).toLowerCase(Locale.ROOT));
             }
         }
         return result;
@@ -148,8 +194,11 @@ final class SqlText {
                 String code = sql.substring(segment.start, segment.end);
                 int i = 0;
                 while (i < code.length()) {
-                    int end = wordEnd(code, i);
-                    if (end > i && isWordStart(code.charAt(i))) {
+                    int end = i;
+                    while (end < code.length() && isWordPart(code.codePointAt(end))) {
+                        end += Character.charCount(code.codePointAt(end));
+                    }
+                    if (end > i && Character.isJavaIdentifierStart(code.codePointAt(i))) {
                         words.add(code.substring(i, end));
                     }
                     i = Math.max(end, i + 1);
@@ -159,6 +208,12 @@ final class SqlText {
         return words;
     }
 
+    /** Whether H2 continues an unquoted identifier with this character ({@code $} included). */
+    private static boolean isWordPart(int c) {
+        return Character.isJavaIdentifierPart(c) && !Character.isIdentifierIgnorable(c);
+    }
+
+    /** Whether a parameter name may start with this character. */
     static boolean isWordStart(char c) {
         return Character.isLetter(c) || c == '_';
     }

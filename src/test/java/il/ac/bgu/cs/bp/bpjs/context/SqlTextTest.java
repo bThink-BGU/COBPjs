@@ -59,4 +59,55 @@ class SqlTextTest {
         assertFalse(SqlText.hasOrderBy("select * from t -- order by a"));
         assertFalse(SqlText.hasOrderBy("select order_by, byorder from t"));
     }
-}
+
+    @Test
+    void treatsDoubleSlashAsALineComment() {
+        String sql = "SELECT '1' // it's a; note\n FROM piece";
+        assertEquals(Set.of("select", "from", "piece"), SqlText.identifiers(sql));
+        assertEquals(List.of(sql), SqlText.splitStatements(sql));
+        assertEquals("SELECT", SqlText.firstKeyword("// c\nselect 1"));
+        assertFalse(SqlText.hasOrderBy("select * from t // order by a"));
+    }
+
+    @Test
+    void endsLineCommentsAtACarriageReturn() {
+        assertEquals(Set.of("select", "from", "piece"), SqlText.identifiers("SELECT 1 -- a\r FROM piece"));
+        assertEquals(Set.of("select", "from", "piece"), SqlText.identifiers("SELECT 1 // a\r FROM piece"));
+    }
+
+    @Test
+    void treatsDollarQuotesAsAString() {
+        assertEquals(Set.of("select", "from", "piece"), SqlText.identifiers("SELECT $$it's$$ FROM piece"));
+        assertEquals(List.of("SELECT $$a;b$$", "SELECT 2"), SqlText.splitStatements("SELECT $$a;b$$; SELECT 2"));
+        assertFalse(SqlText.hasOrderBy("select $$order by$$ from t"));
+        assertEquals(Set.of("select", "a$$b$$", "from", "piece"), SqlText.identifiers("SELECT a$$b$$ FROM piece"));
+    }
+
+    @Test
+    void countsNestedBlockComments() {
+        String sql = "SELECT 1 /* a /* b; */ ' */ FROM piece";
+        assertEquals(Set.of("select", "from", "piece"), SqlText.identifiers(sql));
+        assertEquals(List.of(sql), SqlText.splitStatements(sql));
+        assertEquals("SELECT", SqlText.firstKeyword("/* /* */ update */ select 1"));
+        assertFalse(SqlText.hasOrderBy("select * from t /* /* */ order by a */"));
+    }
+
+    @Test
+    void keepsDollarAndOtherIdentifierCharactersInsideWords() {
+        assertEquals(Set.of("select", "id", "from", "my$t"), SqlText.identifiers("SELECT id FROM my$t"));
+        assertEquals(Set.of("select", "from", "\u20act", "e\u0301t"),
+                SqlText.identifiers("SELECT FROM \u20act, e\u0301t"));
+        assertFalse(SqlText.hasOrderBy("select order$ by from t"));
+    }
+
+    @Test
+    void readsADoubledQuoteInAQuotedIdentifierAsOneQuote() {
+        assertEquals(Set.of("select", "id", "from", "a\"b"), SqlText.identifiers("SELECT id FROM \"a\"\"b\""));
+        assertEquals(Set.of("select", "from", "my table"), SqlText.identifiers("SELECT FROM \"My Table\""));
+    }
+
+    @Test
+    void treatsBackticksAsQuotedIdentifiers() {
+        assertEquals(Set.of("select", "as", "it's;", "from", "piece"), SqlText.identifiers("SELECT 1 AS `it's;` FROM piece"));
+        assertEquals(List.of("SELECT `a;b`"), SqlText.splitStatements("SELECT `a;b`"));
+    }}

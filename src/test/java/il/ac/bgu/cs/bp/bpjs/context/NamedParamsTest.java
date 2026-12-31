@@ -33,4 +33,29 @@ class NamedParamsTest {
         assertEquals("f(?, ?) + ?. + : 1 + :2 + 'it''s :no' :", p.jdbcSql());
         assertEquals(List.of("_a1", "b.c_2.d", "e"), p.paths());
     }
-}
+
+    @Test
+    void leavesColonsInDoubleSlashComments() {
+        assertLeavesAlone("SELECT 1 // :x\n FROM t");
+    }
+
+    @Test
+    void leavesColonsInDollarQuotedStrings() {
+        assertLeavesAlone("SELECT $$at :x$$ FROM t");
+    }
+
+    @Test
+    void leavesColonsInNestedBlockComments() {
+        assertLeavesAlone("SELECT 1 /* a /* b */ :x */ FROM t");
+    }
+
+    @Test
+    void leavesColonsInQuotedIdentifiersWithDoubledQuotes() {
+        assertLeavesAlone("SELECT \"a\"\":x\" FROM t");
+    }
+
+    private static void assertLeavesAlone(String sql) {
+        NamedParams p = NamedParams.parse(sql);
+        assertEquals(List.of(), p.paths());
+        assertEquals(sql, p.jdbcSql());
+    }}
