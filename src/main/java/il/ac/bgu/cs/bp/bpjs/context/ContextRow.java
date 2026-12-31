@@ -10,8 +10,29 @@ abstract class ContextRow implements Scriptable, Serializable {
 
     private static final long serialVersionUID = 1L;
 
+    /**
+     * A row says it has this property, so that assigning it reaches put() like any assignment, rather than
+     * the setter of Object.prototype, which fails on objects that are not Rhino's own.
+     */
+    private static final String PROTO = "__proto__";
+
     private Scriptable prototype;
     private Scriptable parentScope;
+
+    /** The value of a column, or NOT_FOUND if the row has no such column. */
+    abstract Object column(String name);
+
+    abstract boolean hasColumn(String name);
+
+    @Override
+    public Object get(String name, Scriptable start) {
+        return PROTO.equals(name) ? prototype : column(name);
+    }
+
+    @Override
+    public boolean has(String name, Scriptable start) {
+        return PROTO.equals(name) || hasColumn(name);
+    }
 
     @Override
     public String getClassName() {

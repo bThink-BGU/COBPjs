@@ -9,6 +9,7 @@ import il.ac.bgu.cs.bp.bpjs.model.BProgramSyncSnapshot;
 import il.ac.bgu.cs.bp.bpjs.model.BThreadSyncSnapshot;
 import il.ac.bgu.cs.bp.bpjs.model.FailedAssertionViolation;
 import il.ac.bgu.cs.bp.bpjs.model.StorageModificationStrategy;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -16,6 +17,7 @@ import java.util.stream.Collectors;
 
 import static il.ac.bgu.cs.bp.bpjs.context.TestSupport.program;
 import static il.ac.bgu.cs.bp.bpjs.context.TestSupport.run;
+import static il.ac.bgu.cs.bp.bpjs.context.TestSupport.runToError;
 import static il.ac.bgu.cs.bp.bpjs.context.TestSupport.verify;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -31,6 +33,11 @@ class EffectsAndReadsTest {
             "ctx.populate('room', [{id: 'r1', occupied: false}, {id: 'r2', occupied: false}])",
             "ctx.query('Occupied', `SELECT * FROM room WHERE occupied`)",
             "ctx.effect('enter', `UPDATE room SET occupied = TRUE WHERE id = :room`)");
+
+    @AfterEach
+    void closeEngines() {
+        TestSupport.closeEngines();
+    }
 
     private static List<String> runWithDal(String... behaviour) {
         return run(program(DAL, String.join("\n", behaviour)));
@@ -175,9 +182,236 @@ class EffectsAndReadsTest {
                 "sync({request: Event('mine=' + bp.store.get('mine'))})")));
     }
 
+    /** Its first statement changes a row before the second one fails, for the lack of :room. */
+    private static final String HALF_DONE = "ctx.effect('half',"
+            + " \"UPDATE room SET occupied = TRUE WHERE id = 'r1';"
+            + " UPDATE room SET occupied = TRUE WHERE id = :room\")";
+
+    /** The initial image is the only one, and the database still gives its content. */
+    private static void assertContextUnchanged(BProgram bprog) {
+        ContextEngine engine = ContextBProgram.engineOf(bprog);
+        assertThrows(IllegalStateException.class, () -> engine.byId(1));
+        assertEquals(0, engine.select(engine.byId(0), "SELECT * FROM room WHERE occupied", ParamSource.NONE)
+                .rows().size());
+    }
+
+    private static void assertRunFailsLeavingContextUnchanged(String effect, String event, String... messageParts) {
+        BProgram bprog = program(DAL, effect, bthread("bt", "sync({request: Event('" + event + "')})"));
+        TestSupport.SnapshotRecorder recorder = bprog.setEventSelectionStrategy(new TestSupport.SnapshotRecorder());
+
+        Exception error = runToError(bprog);
+
+        assertTrue(error instanceof BPjsRuntimeException, error.toString());
+        for (String part : messageParts) {
+            assertTrue(error.getMessage().contains(part), error.getMessage());
+        }
+        assertSame(ContextBProgram.engineOf(bprog).byId(0),
+                recorder.snapshots().get(0).getDataStore().get(ContextBProgram.STORE_KEY));
+        assertContextUnchanged(bprog);
+    }
+
+    private static void assertViolationLeavingContextUnchanged(String effect, String event, String... messageParts) {
+        BProgram bprog = program(DAL, effect, bthread("bt", "sync({request: Event('" + event + "')})"));
+
+        VerificationResult result = verify(bprog);
+
+        assertTrue(result.isViolationFound(), "a violation was expected");
+        String description = result.getViolation().orElseThrow().describe();
+        for (String part : messageParts) {
+            assertTrue(description.contains(part), description);
+        }
+        assertContextUnchanged(bprog);
+    }
+
     @Test
     void missingParameterFailsAndLeavesContextUnchanged() {
-        assertTrue(violationOf(bthread("bt", "sync({request: Event('enter', {})})")).contains("room"));
+        assertViolationLeavingContextUnchanged(HALF_DONE, "half", "'half'", ":room");
+    }
+
+    @Test
+    void failingEffectIsReportedToTheListenerOfARun() {
+        assertRunFailsLeavingContextUnchanged(HALF_DONE, "half", "Effect of event 'half' failed", ":room");
+    }
+
+    private static String storeEffect(String storeCall) {
+        return "ctx.effect('store', function (db) {\n"
+                + "  db.exec('UPDATE room SET occupied = TRUE')\n"
+                + "  " + storeCall + "\n"
+                + "})";
+    }
+
+    @Test
+    void readingTheStoreInAnEffectFailsTheRun() {
+        assertRunFailsLeavingContextUnchanged(storeEffect("bp.store.get('x')"), "store",
+                "Effect of event 'store' failed", "bp.store is not available");
+    }
+
+    @Test
+    void readingTheStoreInAnEffectIsAViolation() {
+        assertViolationLeavingContextUnchanged(storeEffect("bp.store.get('x')"), "store",
+                "Effect of event 'store' failed", "bp.store is not available");
+    }
+
+    @Test
+    void writingTheStoreInAnEffectFailsTheRun() {
+        assertRunFailsLeavingContextUnchanged(storeEffect("bp.store.put('x', 1)"), "store",
+                "Effect of event 'store' failed", "bp.store is not available");
+    }
+
+    @Test
+    void writingTheStoreInAnEffectIsAViolation() {
+        assertViolationLeavingContextUnchanged(storeEffect("bp.store.put('x', 1)"), "store",
+                "Effect of event 'store' failed", "bp.store is not available");
+    }
+
+    private static BProgram keptDb(String call) {
+        return program(DAL,
+                "let kept",
+                "ctx.effect('keep', function (db) { kept = db })",
+                bthread("bt",
+                        "sync({request: Event('keep')})",
+                        call));
+    }
+
+    @Test
+    void aDbKeptAfterItsEffectFailsTheRun() {
+        for (String call : List.of("kept.exec('DELETE FROM room')", "kept.query('SELECT * FROM room')")) {
+            Exception error = runToError(keptDb(call));
+
+            assertTrue(error instanceof BPjsRuntimeException, error.toString());
+            assertTrue(error.getMessage().contains("only while its effect runs"), error.getMessage());
+        }
+    }
+
+    @Test
+    void aDbKeptAfterItsEffectIsAViolation() {
+        VerificationResult result = verify(keptDb("kept.exec('DELETE FROM room')"));
+
+        assertTrue(result.isViolationFound());
+        String description = result.getViolation().orElseThrow().describe();
+        assertTrue(description.contains("only while its effect runs"), description);
+    }
+
+    @Test
+    void aDbStillKeptWhenTheStateIsCopiedIsAViolationWhenUsed() {
+        VerificationResult result = verify(program(DAL,
+                "let kept",
+                "ctx.effect('keep', function (db) { kept = db })",
+                bthread("bt",
+                        "sync({request: Event('keep')})",
+                        "sync({request: Event('a')})",
+                        "kept.exec('DELETE FROM room')")));
+
+        assertTrue(result.isViolationFound());
+        String description = result.getViolation().orElseThrow().describe();
+        assertTrue(description.contains("only while its effect runs"), description);
+    }
+
+    @Test
+    void keptDbsDoNotTellStatesApart() {
+        VerificationResult result = verify(program(DAL,
+                "let kept",
+                "ctx.effect('keep', function (db) { kept = db })",
+                bthread("bt",
+                        "while (true) {",
+                        "  sync({request: Event('keep')})",
+                        "  sync({request: Event('a')})",
+                        "}")));
+
+        assertFalse(result.isViolationFound(), () -> result.getViolation().orElseThrow().describe());
+        assertTrue(result.getScannedStatesCount() < 10, "states: " + result.getScannedStatesCount());
+    }
+    @Test
+    void namedQueriesTakeNoParameters() {
+        assertEquals(List.of("threw"), runWithDal(bthread("bt",
+                "try { ctx.runQuery('Occupied', {o: true}) } catch (e) {",
+                "  if (String(e).includes('take no parameters')) sync({request: Event('threw')})",
+                "}")));
+        assertViolationLeavingContextUnchanged(
+                "ctx.effect('params', function () { ctx.runQuery('Occupied', {o: true}) })", "params",
+                "take no parameters");
+    }
+
+    @Test
+    void anAdHocReadMayNotRepeatAColumnLabel() {
+        assertEquals(List.of("threw", "threw"), runWithDal(bthread("bt",
+                "const check = function (sql) {",
+                "  try { ctx.runQuery(sql) } catch (e) {",
+                "    if (String(e).includes(\"two result columns named 'id'\")) sync({request: Event('threw')})",
+                "  }",
+                "}",
+                "check('SELECT a.id, b.id FROM room a, room b')",
+                "check('SELECT id, id FROM room WHERE occupied')")));
+        assertViolationLeavingContextUnchanged(
+                "ctx.effect('twice', function (db) { db.query('SELECT id, id FROM room') })", "twice",
+                "two result columns named 'id'");
+    }
+
+    @Test
+    void assigningTheProtoOfARowThrowsLikeAnyAssignment() {
+        assertEquals(List.of("threw", "threw", "r1"), runWithDal(bthread("bt",
+                "const r = ctx.runQuery('SELECT * FROM room')[0]",
+                "const check = function (value) {",
+                "  try { r.__proto__ = value } catch (e) {",
+                "    if (String(e).includes(\"read-only (column '__proto__')\")) sync({request: Event('threw')})",
+                "  }",
+                "}",
+                "check({})",
+                "check(null)",
+                "sync({request: Event(r.id)})")));
+    }
+
+    @Test
+    void removingTheReservedKeyFailsTheRun() {
+        Exception error = runToError(program(DAL, bthread("bt",
+                "bp.store.remove('COBP.context')",
+                "sync({request: Event('x')})")));
+
+        assertTrue(error instanceof BPjsRuntimeException, error.toString());
+        assertTrue(error.getMessage().contains("COBP.context"), error.getMessage());
+    }
+
+    @Test
+    void removingTheReservedKeyIsAViolation() {
+        assertTrue(violationOf(bthread("bt",
+                "bp.store.remove('COBP.context')",
+                "sync({request: Event('x')})")).contains("COBP.context"));
+    }
+
+    private static final String FORKING = String.join("\n",
+            "bp.registerBThread('forker', function () {",
+            "  bp.sync({request: bp.Event('enter', {room: 'r1'})})",
+            "  const before = ctx.runQuery('Occupied')[0]",
+            "  const who = bp.fork() === 1 ? 'child' : 'parent'",
+            "  let n = ctx.runQuery('Occupied').length",
+            "  bp.ASSERT(n === 1 && before.id === 'r1', who + ' after the fork: ' + n)",
+            "  bp.sync({request: bp.Event(who + '=' + n)})",
+            "  bp.sync({waitFor: bp.Event('enter', {room: 'r2'})})",
+            "  n = ctx.runQuery('Occupied').length",
+            "  bp.ASSERT(n === 2, who + ' after the second effect: ' + n)",
+            "  bp.sync({request: bp.Event(who + '=' + n)})",
+            "})",
+            "bp.registerBThread('driver', function () {",
+            "  const first = bp.EventSet('', function (e) { return e.name.endsWith('=1') })",
+            "  bp.sync({waitFor: first})",
+            "  bp.sync({waitFor: first})",
+            "  bp.sync({request: bp.Event('enter', {room: 'r2'})})",
+            "})");
+
+    @Test
+    void forkedBThreadsSeeTheCurrentContext() {
+        List<String> trace = runWithDal(FORKING);
+
+        assertEquals(List.of("child=1", "child=2", "enter", "enter", "parent=1", "parent=2"),
+                trace.stream().sorted().collect(Collectors.toList()));
+    }
+
+    @Test
+    void forkedBThreadsSeeTheCurrentContextUnderVerification() {
+        VerificationResult result = verify(program(DAL, FORKING));
+
+        assertFalse(result.isViolationFound(), () -> result.getViolation().orElseThrow().describe());
+        assertTrue(result.getScannedStatesCount() > 4);
     }
 
     @Test

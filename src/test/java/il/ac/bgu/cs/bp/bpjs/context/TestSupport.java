@@ -20,13 +20,21 @@ import java.util.stream.Collectors;
 /** Builds and runs b-programs that use the context. */
 final class TestSupport {
 
+    /** The engines of the programs built since the last closeEngines(). */
+    private static final List<ContextEngine> ENGINES = new ArrayList<>();
+
     private TestSupport() {
+    }
+
+    static void closeEngines() {
+        ENGINES.forEach(ContextEngine::close);
+        ENGINES.clear();
     }
 
     /** A b-program of the given sources, with the context layer and its libraries. */
     static BProgram program(String... jsSources) {
         BProgram bprog = new StringBProgram(String.join("\n", jsSources));
-        ContextBProgram.install(bprog, true);
+        ENGINES.add(ContextBProgram.install(bprog, true));
         return bprog;
     }
 
@@ -39,6 +47,24 @@ final class TestSupport {
     static List<BEvent> runEvents(BProgram bprog) {
         List<BEvent> events = new ArrayList<>();
         List<Exception> errors = new ArrayList<>();
+        run(bprog, events, errors);
+        if (!errors.isEmpty()) {
+            throw new AssertionError("The run failed: " + errors.get(0).getMessage(), errors.get(0));
+        }
+        return events;
+    }
+
+    /** Runs a program that is expected to fail, and returns the one error its listener got. */
+    static Exception runToError(BProgram bprog) {
+        List<Exception> errors = new ArrayList<>();
+        run(bprog, new ArrayList<>(), errors);
+        if (errors.size() != 1) {
+            throw new AssertionError("One error was expected, but got " + errors);
+        }
+        return errors.get(0);
+    }
+
+    private static void run(BProgram bprog, List<BEvent> events, List<Exception> errors) {
         BProgramRunner runner = new BProgramRunner(bprog);
         runner.addListener(new BProgramRunnerListenerAdapter() {
             @Override
@@ -52,10 +78,6 @@ final class TestSupport {
             }
         });
         runner.run();
-        if (!errors.isEmpty()) {
-            throw new AssertionError("The run failed: " + errors.get(0).getMessage(), errors.get(0));
-        }
-        return events;
     }
 
     static VerificationResult verify(BProgram bprog) {

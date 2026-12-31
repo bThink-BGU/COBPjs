@@ -8,9 +8,11 @@ import org.mozilla.javascript.Scriptable;
 import org.mozilla.javascript.ScriptableObject;
 
 import java.util.AbstractList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /** In the global scope as ctx_proxy: what context.js calls. */
@@ -48,6 +50,10 @@ public final class ContextJsProxy {
     }
 
     public Object runQuery(String nameOrSql, Object jsParamsOrNull) {
+        if (jsParamsOrNull != null && engine.isQuery(nameOrSql)) {
+            throw new BPjsRuntimeException("ctx.runQuery: named queries take no parameters, but some were given"
+                    + " for query '" + nameOrSql + "'");
+        }
         ContextEngine.EffectSession session = ContextAccess.currentEffectSession();
         if (session != null) {
             String sql = engine.isQuery(nameOrSql) ? engine.querySql(nameOrSql) : nameOrSql;
@@ -85,7 +91,14 @@ public final class ContextJsProxy {
         };
     }
 
+    /** A JS array of the rows of a read, whose labels must differ, or a row could not hold all its values. */
     static Object jsRows(Rows rows) {
+        Set<String> labels = new HashSet<>();
+        for (String column : rows.columns()) {
+            if (!labels.add(column)) {
+                throw new BPjsRuntimeException("The read has two result columns named '" + column + "'");
+            }
+        }
         return jsRows(rows.columns(), rows.rows());
     }
 

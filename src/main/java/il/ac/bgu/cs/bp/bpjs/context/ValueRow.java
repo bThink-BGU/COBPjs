@@ -19,13 +19,13 @@ final class ValueRow extends ContextRow {
     }
 
     @Override
-    public Object get(String name, Scriptable start) {
+    Object column(String name) {
         int column = Arrays.asList(columns).indexOf(name);
-        return column < 0 ? NOT_FOUND : SqlValues.toJs(values[column]);
+        return column < 0 ? Scriptable.NOT_FOUND : SqlValues.toJs(values[column]);
     }
 
     @Override
-    public boolean has(String name, Scriptable start) {
+    boolean hasColumn(String name) {
         return Arrays.asList(columns).contains(name);
     }
 
