@@ -30,6 +30,9 @@ These override the task text where they differ.
 - D3 (Task 4). A query whose SQL text contains `U&"` (any case) is taken to read all tables, because the scanner does not decode Unicode-escaped identifiers.
 - D4 (Task 4). A closed engine or database throws `IllegalStateException` from every method except `close()`. `ContextImage`'s results cache and engine back-reference are added in Task 4.
 - D5 (Task 6). The live-copy name must be unambiguous, because live copies are removed by name: inside each identity value a backslash is written as two backslashes and a comma as backslash-comma, and then the values are joined by `,`.
+- D7 (Task 3, done). `ContextDatabase` keeps every table stored in primary-key order: `load` inserts in canonical order and `readTable` rewrites a table it finds out of order. Automatic statistics and the query cache are off. So equal images answer every query identically (tied `ORDER BY`, `LIMIT`, subqueries). `readTable` keeps dirtiness that existed before a rewrite, so callers drain first and read after.
+- D8 (Task 3, done; Task 4). The schema may not contain sequences or identity/auto-increment columns (rejected by `executeDdl`); Task 4 adds the same rejection for `INVISIBLE` columns and for triggers, since the table rewrite would lose the first and fire the second.
+- D9 (Task 4). Effects, `ctx.exec` and `db.exec` accept only `INSERT`, `UPDATE`, `DELETE` and `MERGE` statements, one statement per call after splitting; anything else is rejected by first keyword before it runs. `TRUNCATE`, DDL and `COMMIT` would escape the effect's transaction or change the schema after start.
 - D6 (Task 9). `hotColdVerifiesToCompletion` and `ticTacToeVerifiesToCompletion` also assert that more than one state was scanned and that the verdict was recorded.
 
 ## Global Constraints
