@@ -1,0 +1,62 @@
+package il.ac.bgu.cs.bp.bpjs.context;
+
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class SqlTextTest {
+
+    @Test
+    void splitsOnSemicolonsOutsideLiterals() {
+        assertEquals(List.of("DELETE FROM a", "UPDATE b SET x = ';'"),
+                SqlText.splitStatements("DELETE FROM a;\n UPDATE b SET x = ';' ; "));
+    }
+
+    @Test
+    void ignoresSemicolonsInComments() {
+        assertEquals(List.of("SELECT 1 -- a;b\n FROM t"), SqlText.splitStatements("SELECT 1 -- a;b\n FROM t"));
+        assertEquals(List.of("SELECT /* ; */ 1", "SELECT \"a;b\""),
+                SqlText.splitStatements("SELECT /* ; */ 1; SELECT \"a;b\""));
+    }
+
+    @Test
+    void dropsStatementsThatAreOnlyComments() {
+        assertEquals(List.of("DELETE FROM a"), SqlText.splitStatements("DELETE FROM a; -- done"));
+        assertEquals(List.of(), SqlText.splitStatements(" ; /* nothing */ ;"));
+    }
+
+    @Test
+    void findsFirstKeywordSkippingComments() {
+        assertEquals("UPDATE", SqlText.firstKeyword("  /* c */ update t set a=1"));
+        assertEquals("SELECT", SqlText.firstKeyword("-- c\nselect 1"));
+        assertEquals("", SqlText.firstKeyword("   "));
+    }
+
+    @Test
+    void collectsIdentifiersOutsideLiteralsAndComments() {
+        assertEquals(Set.of("select", "p", "id", "from", "piece", "where", "kind"),
+                SqlText.identifiers("SELECT p.id FROM Piece p WHERE kind = 'Pawn of room'"));
+        assertEquals(Set.of("select", "a1", "from", "my_table"),
+                SqlText.identifiers("SELECT a1 -- hidden\n FROM /* gone */ My_Table"));
+    }
+
+    @Test
+    void includesQuotedIdentifiersAndSkipsNumbers() {
+        assertEquals(Set.of("select", "from", "piece", "where", "x"),
+                SqlText.identifiers("SELECT 12 FROM \"Piece\" WHERE x > 1e5"));
+    }
+
+    @Test
+    void detectsOrderBy() {
+        assertTrue(SqlText.hasOrderBy("select * from t order  by a"));
+        assertTrue(SqlText.hasOrderBy("select * from t ORDER /* c */\n BY a"));
+        assertFalse(SqlText.hasOrderBy("select 'order by' from t"));
+        assertFalse(SqlText.hasOrderBy("select * from t -- order by a"));
+        assertFalse(SqlText.hasOrderBy("select order_by, byorder from t"));
+    }
+}
