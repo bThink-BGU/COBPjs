@@ -198,9 +198,9 @@ class LiveCopiesTest {
 
     @Test
     void aNullIdentityValueIsNotNamedLikeAString() {
-        assertEquals("Live copy: c [\\N,null]", ContextHook.liveCopyName("c", Arrays.asList(null, "null")));
-        assertNotEquals(ContextHook.liveCopyName("c", Collections.singletonList(null)),
-                ContextHook.liveCopyName("c", List.of("\\N")));
+        assertEquals("Live copy: c [\\N,null]", ContextStorageStrategy.liveCopyName("c", Arrays.asList(null, "null")));
+        assertNotEquals(ContextStorageStrategy.liveCopyName("c", Collections.singletonList(null)),
+                ContextStorageStrategy.liveCopyName("c", List.of("\\N")));
     }
 
     @Test
@@ -476,10 +476,10 @@ class LiveCopiesTest {
 
     @Test
     void liveCopyNamesEscapeWhatSeparatesTheirParts() {
-        assertEquals("Live copy: a [b \\[c]", ContextHook.liveCopyName("a", List.of("b [c")));
-        assertEquals("Live copy: a \\[b [c]", ContextHook.liveCopyName("a [b", List.of("c")));
-        assertEquals("Live copy: a\\\\b] [1,2]", ContextHook.liveCopyName("a\\b]", List.of(1L, 2L)));
-        assertEquals("Live copy: light [r1]", ContextHook.liveCopyName("light", List.of("r1")));
+        assertEquals("Live copy: a [b \\[c]", ContextStorageStrategy.liveCopyName("a", List.of("b [c")));
+        assertEquals("Live copy: a \\[b [c]", ContextStorageStrategy.liveCopyName("a [b", List.of("c")));
+        assertEquals("Live copy: a\\\\b] [1,2]", ContextStorageStrategy.liveCopyName("a\\b]", List.of(1L, 2L)));
+        assertEquals("Live copy: light [r1]", ContextStorageStrategy.liveCopyName("light", List.of("r1")));
     }
     @Test
     void joinQuerySpawnsPerPairAndEndsWhenEitherSideLeaves() {

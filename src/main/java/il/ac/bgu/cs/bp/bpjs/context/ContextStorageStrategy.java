@@ -18,8 +18,10 @@ import org.mozilla.javascript.NativeObject;
 import org.mozilla.javascript.Scriptable;
 import org.mozilla.javascript.ScriptableObject;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Applies the effect of each selected event to the context image in the store, and rejects b-thread writes to
@@ -136,5 +138,20 @@ final class ContextStorageStrategy implements StorageModificationStrategy {
     private static Object call(Scriptable globalScope, String function, Object... arguments) {
         Function dispatcher = (Function) ScriptableObject.getProperty(globalScope, function);
         return dispatcher.call(Context.getCurrentContext(), globalScope, globalScope, arguments);
+    }
+
+    /**
+     * The name of the live copy of a contextual b-thread for one result. Live copies are removed by name, so no
+     * two may get the same one: a backslash, {@code [} and, in identity values, a comma are escaped with a
+     * backslash, and SQL NULL is written {@code \N}, unlike any string.
+     */
+    static String liveCopyName(String cbtName, List<Object> identity) {
+        return "Live copy: " + escaped(cbtName) + " [" + identity.stream()
+                .map(value -> value == null ? "\\N" : escaped(value.toString()).replace(",", "\\,"))
+                .collect(Collectors.joining(",")) + "]";
+    }
+
+    private static String escaped(String text) {
+        return text.replace("\\", "\\\\").replace("[", "\\[");
     }
 }

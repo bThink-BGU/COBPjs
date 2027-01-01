@@ -71,7 +71,7 @@ final class ContextHook implements SyncSnapshotHook {
 
     private static void remove(ContextEngine.CbtDef cbt, List<List<Object>> identities, HookContext hc) {
         Set<String> names = identities.stream()
-                .map(identity -> liveCopyName(cbt.name, identity))
+                .map(identity -> ContextStorageStrategy.liveCopyName(cbt.name, identity))
                 .collect(Collectors.toSet());
         // collected first, since the snapshots are a view that removal changes
         List<BThreadSyncSnapshot> departed = hc.getBThreadSnapshots().stream()
@@ -88,22 +88,7 @@ final class ContextHook implements SyncSnapshotHook {
             seed.attach(globalScope);
             Function dispatcher = (Function) ScriptableObject.getProperty(globalScope, "__cobp_spawn__");
             dispatcher.call(Context.getCurrentContext(), globalScope, globalScope,
-                    new Object[]{liveCopyName(cbt.name, identity), cbt.name, seed});
+                    new Object[]{ContextStorageStrategy.liveCopyName(cbt.name, identity), cbt.name, seed});
         }
-    }
-
-    /**
-     * The name of the live copy of a contextual b-thread for one result. Live copies are removed by name, so no
-     * two may get the same one: a backslash, {@code [} and, in identity values, a comma are escaped with a
-     * backslash, and SQL NULL is written {@code \N}, unlike any string.
-     */
-    static String liveCopyName(String cbtName, List<Object> identity) {
-        return "Live copy: " + escaped(cbtName) + " [" + identity.stream()
-                .map(value -> value == null ? "\\N" : escaped(value.toString()).replace(",", "\\,"))
-                .collect(Collectors.joining(",")) + "]";
-    }
-
-    private static String escaped(String text) {
-        return text.replace("\\", "\\\\").replace("[", "\\[");
     }
 }
