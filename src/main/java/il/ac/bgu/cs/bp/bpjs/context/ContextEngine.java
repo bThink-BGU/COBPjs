@@ -2,6 +2,7 @@ package il.ac.bgu.cs.bp.bpjs.context;
 
 import il.ac.bgu.cs.bp.bpjs.exceptions.BPjsRuntimeException;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -16,6 +17,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.WeakHashMap;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -96,7 +98,12 @@ public final class ContextEngine implements AutoCloseable {
     /** By event name; the value is null for an effect that is a JS function. */
     private final Map<String, String> effects = new HashMap<>();
     private final Map<String, CbtDef> cbts = new LinkedHashMap<>();
-    /** The canonical images; an image's id is its position. */
+    /**
+     * The canonical instance of each distinct image content, held only as long as something else holds it.
+     * The values are weak references too, as a strong one would keep its key.
+     */
+    private final Map<ContextImage, WeakReference<ContextImage>> canonicals = new WeakHashMap<>();
+    /** The images an id was handed out for, which are kept; an image's id is its position. */
     private final List<ContextImage> images = new ArrayList<>();
     private final Map<ContextImage, Long> ids = new HashMap<>();
     /** The first definition that failed, which may have left part of its work behind; null if none did. */
@@ -357,29 +364,42 @@ public final class ContextEngine implements AutoCloseable {
     /** The canonical instance equal to image (registering it if new), attached to this engine. */
     ContextImage adopt(ContextImage image) {
         return locked(() -> {
-            Long id = ids.get(image);
-            if (id != null) {
-                return images.get(id.intValue());
+            ContextImage known = canonical(image);
+            if (known != null) {
+                return known;
             }
             // an image of another engine carries that engine's cached results, so it is copied
             ContextImage canonical = image.engine() == null || image.engine() == this
                     ? image : image.with(List.of());
             canonical.attach(this);
-            ids.put(canonical, (long) images.size());
-            images.add(canonical);
+            // an entry whose value was collected may still be there, and put would keep its key
+            canonicals.remove(canonical);
+            canonicals.put(canonical, new WeakReference<>(canonical));
             return canonical;
         });
+    }
+
+    private ContextImage canonical(ContextImage image) {
+        WeakReference<ContextImage> reference = canonicals.get(image);
+        return reference == null ? null : reference.get();
     }
 
     UUID identity() {
         return identity;
     }
 
+    /** The id of an adopted image, which the engine keeps from now on. */
     long idOf(ContextImage canonicalImage) {
         return locked(() -> {
             Long id = ids.get(canonicalImage);
             if (id == null) {
-                throw new IllegalStateException("The context image is not registered");
+                ContextImage canonical = canonical(canonicalImage);
+                if (canonical == null) {
+                    throw new IllegalStateException("The context image is not registered");
+                }
+                id = (long) images.size();
+                ids.put(canonical, id);
+                images.add(canonical);
             }
             return id;
         });
@@ -408,6 +428,7 @@ public final class ContextEngine implements AutoCloseable {
         try {
             if (!closed) {
                 closed = true;
+                canonicals.clear();
                 images.clear();
                 ids.clear();
                 db.close();

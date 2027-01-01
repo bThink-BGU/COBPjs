@@ -449,6 +449,9 @@ Both must be exact or err on the side of "more":
   the same id, so equal states serialize to equal bytes) and keeps every
   image resolvable for as long as the context program lives, because the
   verifier may rebuild a state from its bytes much later.
+  (An image is kept from the moment an id is handed out for it. Until then no
+  bytes refer to it, and it is held only weakly, so that a plain run does not
+  keep every context it went through.)
 - A switch on the context program selects portable mode, in which the image
   is written by value, for snapshots that leave the JVM.
 - The seed is serializable and holds only the query name and the identity.

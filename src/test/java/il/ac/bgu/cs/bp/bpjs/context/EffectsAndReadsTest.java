@@ -192,7 +192,7 @@ class EffectsAndReadsTest {
     private static void assertContextUnchanged(BProgram bprog) {
         ContextEngine engine = ContextBProgram.engineOf(bprog);
         assertThrows(IllegalStateException.class, () -> engine.byId(1));
-        assertEquals(0, engine.select(engine.byId(0), "SELECT * FROM room WHERE occupied", ParamSource.NONE)
+        assertEquals(0, engine.select(engine.start(), "SELECT * FROM room WHERE occupied", ParamSource.NONE)
                 .rows().size());
     }
 
@@ -206,7 +206,7 @@ class EffectsAndReadsTest {
         for (String part : messageParts) {
             assertTrue(error.getMessage().contains(part), error.getMessage());
         }
-        assertSame(ContextBProgram.engineOf(bprog).byId(0),
+        assertSame(ContextBProgram.engineOf(bprog).start(),
                 recorder.snapshots().get(0).getDataStore().get(ContextBProgram.STORE_KEY));
         assertContextUnchanged(bprog);
     }
