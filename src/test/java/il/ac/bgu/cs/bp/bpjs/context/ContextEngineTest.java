@@ -352,7 +352,7 @@ class ContextEngineTest {
                 "SELECT id FROM piece }"}) {
             rejected(() -> engine.select(image, sql, ParamSource.NONE), "JDBC escape syntax is not supported");
         }
-        assertEquals(List.of(List.of("{a}")), read(image, "SELECT '{a}' AS \"{b}\" FROM piece LIMIT 1"));
+        assertEquals(List.of(List.of("{a}")), read(image, "SELECT '{a}' AS \"{b}\" /* {c} */ FROM piece LIMIT 1"));
         assertEquals(3, read(image, "SELECT id, CAST(DATE '2020-01-01' AS VARCHAR) FROM piece").size());
     }
 
@@ -370,16 +370,13 @@ class ContextEngineTest {
         }
     }
 
-    /** H2's escape layer alters these braces too. */
+    /** H2's escape layer does not read these forms reliably. */
     @Test
-    void bracesInDollarQuotesBackticksAndCommentsAreRejected() {
+    void bracesInDollarQuotesAndBackticksAreRejected() {
         String[] reads = {
                 "SELECT $${fn a}$$ FROM piece",
                 "SELECT $$a}$$ FROM piece",
-                "SELECT id AS `{a}` FROM piece",
-                "SELECT id FROM piece -- {",
-                "SELECT id FROM piece // }",
-                "SELECT id /* { */ FROM piece"};
+                "SELECT id AS `{a}` FROM piece"};
         for (String sql : reads) {
             try (ContextEngine other = new ContextEngine()) {
                 rejected(() -> other.defineQuery("q", sql), "JDBC escape syntax is not supported");
@@ -389,6 +386,18 @@ class ContextEngineTest {
         for (String sql : reads) {
             rejected(() -> engine.select(image, sql, ParamSource.NONE), "JDBC escape syntax is not supported");
         }
+    }
+
+    /** H2 leaves the braces of a comment alone. */
+    @Test
+    void bracesInCommentsAreAccepted() {
+        engine.schema("-- piece {id, cell}\nCREATE TABLE t1(id VARCHAR PRIMARY KEY)");
+        engine.exec("INSERT INTO t1 VALUES ('a') // }", ParamSource.NONE);
+        engine.defineQuery("q", "SELECT id /* {id} */ FROM t1 -- {fn x");
+        ContextImage image = engine.start();
+        assertEquals(List.of(List.of("a")), read(image, "SELECT id FROM t1 -- returns {id}"));
+        assertEquals(List.of(List.of("a")), read(image, "SELECT id /* {id} */ FROM t1"));
+        assertEquals(List.of(List.of("a")), read(image, "SELECT id FROM t1 // { /* {fn x"));
     }
 
     /**
@@ -445,7 +454,14 @@ class ContextEngineTest {
                 {"SELECT TOP 2L_ROWID_ FROM piece", "2L_ROWID_"},
                 {"SELECT TOP 2l_ROWID_ FROM piece", "2l_ROWID_"},
                 {"SELECT id FROM piece WHERE LENGTH(id)>0LORDER BY id DESC", "0LORDER"},
-                {"SELECT id FROM piece LIMIT 2L", "2L"},
+                {"SELECT id FROM piece WHERE LENGTH(id)=1and LENGTH(kind)=2", "1and"},
+                {"SELECT 1FROM piece", "1FROM"},
+                {"SELECT 1d FROM piece", "1d"},
+                {"SELECT 2$$ FROM piece", "2$$"},
+                {"SELECT 1.5L FROM piece", "1.5L"},
+                {"SELECT 1__000 FROM piece", "1__000"},
+                {"SELECT 1_000_ FROM piece", "1_000_"},
+                {"SELECT .5_0 FROM piece", ".5_0"},
                 {"SELECT id FROM piece WHERE LENGTH(id) > 1e", "1e"},
                 {"SELECT id FROM piece WHERE LENGTH(id) > 0x", "0x"}};
         for (String[] c : reads) {
@@ -461,6 +477,19 @@ class ContextEngineTest {
         ContextImage image = apply(engine.start(), "Add", Map.of("a1", 7));
         assertEquals(5, read(image, "SELECT col_2, x1 FROM t1 WHERE col_2 < 1.5e3 AND col_2 > 1E-10 AND x1>0"
                 + " AND s IS NULL OR s = '2L$$' LIMIT 5").size());
+    }
+
+    @Test
+    void theNumberFormsOfH2AreAccepted() {
+        engine.schema("CREATE TABLE t1(n BIGINT PRIMARY KEY, x DECIMAL(1_0,2) DEFAULT 1_000.5)");
+        engine.exec("INSERT INTO t1(n) VALUES (1L), (2l), (1_000), (0b101), (0o17), (0x1_F), (0x_2F), (2_000L)",
+                ParamSource.NONE);
+        engine.defineEffect("Add", "INSERT INTO t1(n) VALUES (100L)");
+        ContextImage image = apply(engine.start(), "Add", Map.of());
+        assertEquals(1, read(image, "SELECT n FROM t1 WHERE n = 1L").size());
+        assertEquals(1, read(image, "SELECT 100L FROM t1 WHERE n = 100").size());
+        assertEquals(2, read(image, "SELECT n FROM t1 ORDER BY n LIMIT 2L").size());
+        assertEquals(9, read(image, "SELECT n FROM t1 WHERE x = 1_000.5").size());
     }
 
     @Test

@@ -2,6 +2,12 @@ package il.ac.bgu.cs.bp.bpjs.context;
 
 import org.junit.jupiter.api.Test;
 
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.ArrayList;
+
 import java.util.List;
 import java.util.Set;
 
@@ -202,4 +208,45 @@ class SqlTextTest {
     void treatsBackticksAsQuotedIdentifiers() {
         assertEquals(Set.of("select", "as", "it's;", "from", "piece"), SqlText.identifiers("SELECT 1 AS `it's;` FROM piece"));
         assertEquals(List.of("SELECT `a;b`"), SqlText.splitStatements("SELECT `a;b`"));
-    }}
+    }
+    /**
+     * Over every short text of the characters that numbers are made of, and some longer forms, the accepted
+     * numbers are exactly those that H2 reads as one number.
+     */
+    @Test
+    void acceptsExactlyTheNumbersThatH2Has() throws SQLException {
+        List<String> texts = new ArrayList<>(List.of("0", "1", "2", "8", "."));
+        for (int from = 0, length = 2; length <= 5; length++) {
+            int to = texts.size();
+            for (; from < to; from++) {
+                for (char c : "0128_.exboFLl".toCharArray()) {
+                    texts.add(texts.get(from) + c);
+                }
+            }
+        }
+        texts.addAll(List.of("1_000", "1_000.5", "1_000.5_0", "1_000l", "1_000L", "0B101", "0b1_0L", "0O17", "0o_17",
+                "0X1f", "0x1_F", "0x_1F", "0x1Fl", "0x__1", "0x1__F", "1e+1_0", "1E-1_0", "1.5e-3", "1.e+5", "1e1_0L", ".1_0", ".5e1_0", "1_0.5", "1_0.e5", "1e+_1", "0x1_FL", "0b_1_0l",
+                ".00_5", ".10_0", ".001_000", ".00_5_0", ".00_5e1_0", ".00__5", ".00_", ".0_0_5", "0b_1L", "0b_1l", "0o_1_7L", "0o_1_7l", "0x_1_Fl"));
+        List<String> differences = new ArrayList<>();
+        try (Connection connection = DriverManager.getConnection("jdbc:h2:mem:");
+                Statement statement = connection.createStatement()) {
+            for (String text : texts) {
+                // a lone dot is not a number, and neither is a text that starts with a dot and no digit
+                if (text.charAt(0) == '.' && (text.length() == 1 || !Character.isDigit(text.charAt(1)))) {
+                    continue;
+                }
+                boolean number;
+                try {
+                    statement.executeQuery("SELECT " + text + " AS z").close();
+                    number = true;
+                } catch (SQLException e) {
+                    number = false;
+                }
+                if (number != SqlText.isNumber(text)) {
+                    differences.add(text + (number ? " is a number to H2" : " is no number to H2"));
+                }
+            }
+        }
+        assertEquals(List.of(), differences.subList(0, Math.min(30, differences.size())));
+    }
+}

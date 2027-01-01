@@ -622,7 +622,7 @@ public final class ContextEngine implements AutoCloseable {
         if (unreadable >= 0) {
             String what = Character.isISOControl(unreadable)
                     ? String.format("the control character U+%04X outside literals and comments", unreadable)
-                    : "'" + (char) unreadable + "' outside '...' literals and \"...\" quoted identifiers:"
+                    : "'" + (char) unreadable + "' outside '...' literals, \"...\" quoted identifiers and comments:"
                             + " JDBC escape syntax is not supported";
             throw new BPjsRuntimeException("SQL may not contain " + what + ": " + sql);
         }

@@ -170,9 +170,9 @@ In a function effect only:
 * Every table has a primary key. The program supplies its own ids.
 * Rejected: identity (auto-increment) columns, sequences, invisible columns, triggers, synonyms, user-defined functions and aggregates, temporary tables, linked tables, and tables outside the default schema.
 * Rejected in every statement, since it would let state that is not part of the context reach the program: session variables (`@x`), `_ROWID_`, and the data change delta tables `FINAL TABLE`, `NEW TABLE` and `OLD TABLE`. The same text inside a string literal or a comment is fine.
-* `{` and `}` are allowed only inside ordinary `'...'` string literals and `"..."` quoted identifiers. They are rejected everywhere else, also in dollar-quoted strings (`$$...$$`), backtick-quoted names and comments: the JDBC escape syntax, such as `{d '2020-01-01'}`, is not supported (write `DATE '2020-01-01'`).
+* `{` and `}` are allowed only inside ordinary `'...'` string literals, `"..."` quoted identifiers and comments. They are rejected everywhere else, also in dollar-quoted strings (`$$...$$`) and backtick-quoted names: the JDBC escape syntax, such as `{d '2020-01-01'}`, is not supported (write `DATE '2020-01-01'`).
 * Also rejected outside string literals, quoted identifiers and comments: the control characters U+0000 to U+0008 and U+000E to U+001B.
-* A number stands alone: decimal, with an optional exponent (`12`, `1.5`, `.5`, `1.`, `1e10`), or hexadecimal (`0x1F`), with no letter, digit, `_` or `$` after it. So there is no `2L`. A parameter (`:name` or `?`) may not be followed by `$`.
+* A number stands alone. H2's forms are accepted: decimal integers and decimals with an optional exponent (`12`, `1.5`, `.5`, `1.`, `1e10`), hexadecimal, binary and octal integers (`0x1F`, `0b101`, `0o17`), `_` between digits (`1_000`) and `L` after an integer (`2L`). No letter, digit, `_` or `$` may follow a number, so `x=1and y=2` is rejected. A parameter (`:name` or `?`) may not be followed by `$`.
 * Values are booleans, numbers, strings and `null`. Reading a value of another type (`DATE`, `TIMESTAMP`, `CLOB`, ...) is an error, at start if the initial data has one.
 * A row has its columns under the names written in `CREATE TABLE`, or under the `AS` alias. The names are case-sensitive in JS.
 

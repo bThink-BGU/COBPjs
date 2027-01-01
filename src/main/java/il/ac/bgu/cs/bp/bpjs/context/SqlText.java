@@ -64,14 +64,31 @@ final class SqlText {
             "SEQUENCE", "TRIGGER", "SYNONYM", "ALIAS", "SELECT", "WITH", "VALUES", "INSERT", "UPDATE", "DELETE",
             "MERGE");
 
-    /** The shapes of number that a program may write: decimal, with an optional exponent, or hexadecimal. */
+    /** A run of decimal digits, which single underscores may separate. */
+    private static final String DIGITS = "[0-9]+(_[0-9]+)*";
+
+    private static final String EXPONENT = "([eE][+-]?" + DIGITS + ")?";
+
+    /**
+     * The shapes of number that H2 has: hexadecimal, binary and octal integers, decimal integers, and decimals
+     * with an optional exponent. An integer may end with {@code L}, which for a decimal or hexadecimal one may also be {@code l}. After a leading dot H2 takes an underscore
+     * only once two digits have come before it.
+     */
     private static final Pattern NUMBER = Pattern.compile(
-            "0[xX][0-9a-fA-F]+|([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?");
+            "0[xX]_?[0-9a-fA-F]+(_[0-9a-fA-F]+)*[lL]?"
+            + "|(0[bB]_?[01]+(_[01]+)*|0[oO]_?[0-7]+(_[0-7]+)*)L?"
+            + "|" + DIGITS + "([lL]|(\\.(" + DIGITS + ")?)?" + EXPONENT + ")"
+            + "|\\.([0-9]{2,}(_[0-9]+)+|[0-9]+)" + EXPONENT);
 
     private static final String SCHEMA_KINDS =
             "CREATE TABLE, CREATE INDEX, CREATE VIEW, ALTER TABLE, ALTER INDEX and ALTER VIEW";
 
     private SqlText() {
+    }
+
+    /** Whether the whole text is one number of an accepted shape. */
+    static boolean isNumber(String text) {
+        return NUMBER.matcher(text).matches();
     }
 
     /** Cuts the text into consecutive segments that cover it completely. */
@@ -278,13 +295,14 @@ final class SqlText {
     /**
      * The first character with which the text would not be read as H2 reads it, or -1 if there is none: in code,
      * a control character that H2 skips as a space and Java takes for a part of a word (U+0000 to U+0008 and
-     * U+000E to U+001B); and a brace of the JDBC escape syntax, which H2 alters before it reads the text,
-     * anywhere but in a {@code '...'} literal or a {@code "..."} quoted identifier.
+     * U+000E to U+001B); and a brace in code, in a {@code $$...$$} string or in a backtick-quoted name. H2's
+     * layer for the JDBC escape syntax, which alters the text before H2 reads it, does not read those forms
+     * reliably. It leaves the braces of comments, {@code '...'} literals and {@code "..."} names alone.
      */
     static int unreadableCharacter(String sql) {
         for (Segment segment : segments(sql)) {
             char opening = sql.charAt(segment.start);
-            if (segment.kind != Kind.CODE && (opening == '\'' || opening == '"')) {
+            if (segment.kind == Kind.COMMENT || opening == '\'' || opening == '"') {
                 continue;
             }
             for (int i = segment.start; i < segment.end; i++) {
