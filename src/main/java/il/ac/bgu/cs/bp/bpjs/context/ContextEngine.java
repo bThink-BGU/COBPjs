@@ -465,6 +465,10 @@ public final class ContextEngine implements AutoCloseable {
         });
     }
 
+    /**
+     * Makes serialized snapshots carry the context in full, so that another b-program of the same program can read
+     * them. That b-program must be started, with {@code setup().start(...)}, before it continues such a snapshot.
+     */
     public void setPortableSnapshots(boolean portable) {
         locked(() -> portableSnapshots = portable);
     }
@@ -489,7 +493,7 @@ public final class ContextEngine implements AutoCloseable {
         }
     }
 
-    // --- internals; all are called with the lock held
+    // --- internals
 
     private <T> T locked(Supplier<T> action) {
         lock.lock();

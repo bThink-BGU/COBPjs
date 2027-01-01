@@ -41,7 +41,7 @@ final class ContextImageStubber implements SerializationStubber {
         this.engine = engine;
     }
 
-    /** The stubber factory. */
+    /** The stubber of one b-program; without a context it stubs no class. */
     static SerializationStubber forProgram(BProgram bprog) {
         return new ContextImageStubber(bprog == null ? null : ContextBProgram.engineOf(bprog));
     }

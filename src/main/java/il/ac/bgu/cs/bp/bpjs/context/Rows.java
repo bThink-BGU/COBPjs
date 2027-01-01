@@ -4,8 +4,8 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * The result of a select: rows of canonical values, and column labels, which are the {@code AS} alias or else
- * the name the column was declared with.
+ * The result of a select: rows of canonical values, and column labels. A label is the {@code AS} alias; without
+ * one it is the declared name of a table's column, or H2's text of a computed value, such as {@code COUNT(*)}.
  */
 final class Rows {
 

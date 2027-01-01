@@ -115,11 +115,19 @@ const ctx = (function () {
 
     __cobp_effect__ = function (eventName, db, event) {
         effectFunctions[eventName]({
+            /**
+             * The rows of one read statement, with the effect's changes so far; p holds its parameters. Like exec,
+             * it works only while the effect runs, and a call that throws leaves the context unchanged.
+             */
             query: function (sql, p) {
                 return atomically(function () {
                     return db.query(string('db.query', sql), params('db.query', p))
                 })
             },
+            /**
+             * Runs INSERT, UPDATE, DELETE and MERGE statements with the parameters p, all of them or none.
+             * Returns the number of rows changed.
+             */
             exec: function (sql, p) {
                 return atomically(function () {
                     return db.exec(string('db.exec', sql), params('db.exec', p))

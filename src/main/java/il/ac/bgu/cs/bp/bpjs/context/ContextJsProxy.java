@@ -114,7 +114,7 @@ public final class ContextJsProxy {
 
     /**
      * The parameters given by a JS value: the properties of an object, where a dotted path goes through
-     * nested objects, the entries of a Java map likewise, and any other value as the parameter {@code data}.
+     * nested objects, the entries of a Java map likewise, and any other value but null as the parameter {@code data}.
      */
     static ParamSource params(Object value) {
         return path -> {
@@ -157,7 +157,6 @@ public final class ContextJsProxy {
         return jsRows(rows.columns(), rows.rows());
     }
 
-    /** A JS array of rows. */
     private static Object jsRows(List<String> columns, List<Object[]> values) {
         Scriptable scope = currentScope();
         String[] names = columns.toArray(String[]::new);

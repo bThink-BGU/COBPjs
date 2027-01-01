@@ -186,7 +186,7 @@ final class SqlText {
         return sql.length();
     }
 
-    /** Splits on {@code ;} outside literals and comments. Statements are trimmed; empty ones are dropped. */
+    /** Splits on {@code ;} outside literals, quoted identifiers and comments. Statements are trimmed; empty ones are dropped. */
     static List<String> splitStatements(String sql) {
         List<String> result = new ArrayList<>();
         int start = 0;
@@ -398,7 +398,7 @@ final class SqlText {
             } else if (segment.kind == Kind.QUOTED && isKeyword(unquoted(sql, segment), "_ROWID_")) {
                 return "_ROWID_";
             } else {
-                // what is in a literal or a comment is not used, and a comment separates words
+                // literals, other quoted names and comments are not searched, and a comment separates words
                 code.append(segment.kind == Kind.COMMENT ? " " : "?");
             }
         }

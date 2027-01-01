@@ -22,7 +22,6 @@ function isJSSet(o) {
  * @param {string} name of new b-thread
  * @param {object} data the initial data for the b-thread. Optional.
  * @param {function} fn entry point of new b-thread
- * @returns nothing
  */
 function bthread(name, data, fn) {
     if (!fn) {
@@ -74,12 +73,8 @@ function __appendToStmtPart__(stmt, field, value) {
 }
 
 /**
- * The default bp.thread.data.syncDecorator of sync: a BPjs sync with the b-thread's stack added.
- *
- * @param {SyncStatement} stmt the statement to be added
- * @param {Object} [syncData] optional sync data
- * @param {Boolean} [isHot=false] whether the sync is hot or not.
- * @returns {BEvent} The selected event
+ * The default bp.thread.data.syncDecorator: a BPjs sync with the b-thread's stack added. It takes the arguments
+ * of sync and returns the selected event.
  */
 let __sync__ = function (stmt, syncData, isHot) {
     isHot = isHot || false;
@@ -122,18 +117,17 @@ const __prepareStatement__ = function(statement) {
  * its RWBI stack. It fails in a b-thread registered with bp.registerBThread,
  * which has no syncDecorator.
  *
- * @param {SyncStatement} stmt the statement to be added
- * @param {Object} [syncData] optional sync data
- * @param {Boolean} [isHot=false] whether the sync is hot or not.
+ * @param {SyncStatement} [stmt] what this sync requests, waits for, blocks and is interrupted by, besides the stack
+ * @param {Object} [syncData] passed to bp.sync unless falsy
+ * @param {Boolean} [isHot=false] a hot sync is one that liveness verification requires the b-thread to leave
  * @returns {BEvent} The selected event
- *
  */
 const sync = function (stmt, syncData, isHot) {
     return bp.thread.data.syncDecorator(stmt, syncData, isHot);
 };
 
 /**
- * Returns true iff the function has been called by a b-thread
+ * Whether the caller runs in a b-thread: reading bp.thread.name throws elsewhere.
  * @returns {boolean}
  */
 function isInBThread() {
@@ -157,22 +151,12 @@ function testInBThread(caller, expectInBThread) {
         throw new Error(String('The function ' + caller + ' must be called from the global scope'))
 }
 
-/**
- * Function for creating event sets.
- * @param {String} name
- * @param {function} callback
- * @returns {bp.EventSet}
- */
+/** Short for bp.EventSet: the events for which callback returns true. */
 function EventSet(name, callback) {
     return bp.EventSet(name, callback)
 }
 
-/**
- * Function for creating events.
- * @param {String} name
- * @param {Object} data
- * @returns {bp.Event}
- */
+/** Short for bp.Event(name) and, if a second argument is given, bp.Event(name, data). */
 function Event(name, data) {
     return (arguments.length === 2) ? bp.Event(name, data) : bp.Event(name)
 }

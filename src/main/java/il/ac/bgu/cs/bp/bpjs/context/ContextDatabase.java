@@ -34,6 +34,7 @@ import java.util.stream.IntStream;
 final class ContextDatabase implements AutoCloseable {
 
     private static final String SCHEMA = "PUBLIC";
+    /** An image does not hold the counters that give ids, so after a reload an effect would give other ids. */
     private static final String SUPPLY_IDS =
             " Sequences and identity columns are not supported; ids must be supplied by the program.";
 
@@ -401,7 +402,10 @@ final class ContextDatabase implements AutoCloseable {
                         + " tables, linked tables and other schemas are not.");
     }
 
-    /** Identity columns first: each has a sequence of its own, which would be a less helpful thing to name. */
+    /**
+     * Their counters are not part of an image, so the same effect would give other ids after a reload. Identity
+     * columns are checked first: each has a sequence of its own, which would be a less helpful thing to name.
+     */
     private void rejectGeneratedIds() {
         rejectFirst("SELECT TABLE_NAME || '.' || COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS"
                         + " WHERE TABLE_SCHEMA = '" + SCHEMA + "' AND IS_IDENTITY = 'YES'"

@@ -52,6 +52,8 @@ import org.mozilla.javascript.Scriptable;
 /**
  * A console application that runs or verifies a COBPjs program. The source files are given as command line
  * arguments; events and logs are printed to {@link java.lang.System#out}.
+ *
+ * @author michael
  */
 public class CliRunner {
 
