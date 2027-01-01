@@ -1,6 +1,7 @@
 package il.ac.bgu.cs.bp.bpjs.context;
 
 import il.ac.bgu.cs.bp.bpjs.analysis.VerificationResult;
+import il.ac.bgu.cs.bp.bpjs.analysis.violations.DetectedSafetyViolation;
 import il.ac.bgu.cs.bp.bpjs.analysis.violations.JsErrorViolation;
 import il.ac.bgu.cs.bp.bpjs.analysis.violations.Violation;
 import il.ac.bgu.cs.bp.bpjs.exceptions.BPjsRuntimeException;
@@ -10,6 +11,7 @@ import il.ac.bgu.cs.bp.bpjs.model.BEvent;
 import il.ac.bgu.cs.bp.bpjs.model.BProgram;
 import il.ac.bgu.cs.bp.bpjs.model.BProgramSyncSnapshot;
 import il.ac.bgu.cs.bp.bpjs.model.BThreadSyncSnapshot;
+import il.ac.bgu.cs.bp.bpjs.model.FailedAssertionViolation;
 import il.ac.bgu.cs.bp.bpjs.model.SafetyViolationTag;
 import il.ac.bgu.cs.bp.bpjs.model.StorageConflictViolation;
 import il.ac.bgu.cs.bp.bpjs.model.StringBProgram;
@@ -317,7 +319,8 @@ public class StartAndStepTest {
 
     /** A program whose event move runs the statement in an interrupt handler, of either kind. */
     private static String[] handler(boolean ofEndedCopy, String statement) {
-        String handler = "bp.setInterruptHandler(function () { " + statement + "; record('after it') })";
+        String handler = "bp.setInterruptHandler(function () { record('before it'); " + statement
+                + "; record('after it') })";
         return new String[]{DAL,
                 ofEndedCopy
                         ? cbt(handler, "sync({waitFor: Event('never')})")
@@ -326,12 +329,14 @@ public class StartAndStepTest {
     }
 
     @Test
-    void anErrorOfJavaScriptOrBPjsInAnInterruptHandlerIsReported() {
+    void anErrorInAnInterruptHandlerIsReportedAndTheRunGoesOn() {
         String[][] reported = {
                 {"var o = null; o.x()", "TypeError: Cannot call method \"x\" of null"},
                 {"throw 'thrown'", "thrown"},
                 {"throw new Error('made')", "made"},
+                {"java.lang.Integer.parseInt('x')", "java.lang.NumberFormatException: For input string: \"x\""},
                 {"bp.sync({request: bp.Event('x')})", "Calling bp.sync outside of a b-thread is forbidden"},
+                {"bp.fork()", "Calling bp.fork outside of a b-thread is forbidden"},
                 {"ctx.runQuery('Nope')", "There is no query 'Nope'"}};
         for (String[] failure : reported) {
             for (boolean ofEndedCopy : new boolean[]{true, false}) {
@@ -345,29 +350,50 @@ public class StartAndStepTest {
                 // the step goes on, and so does the run
                 assertEquals(List.of("move", "next"),
                         events.stream().map(BEvent::getName).collect(Collectors.toList()), failure[0]);
+                // the handler ran, and ended at the statement
+                assertEquals(List.of("before it"), LOG, failure[0]);
+                LOG.clear();
+
                 Violation violation = verify(program(sources)).getViolation().orElseThrow();
+
                 assertTrue(violation instanceof JsErrorViolation, violation.describe());
                 assertTrue(violation.describe().contains(failure[1]), violation.describe());
+                // unlike the run, verification stops at the event whose handler failed
+                assertEquals(List.of("move"), violation.getCounterExampleTrace().getNodes().stream()
+                        .flatMap(node -> node.getEvent().stream())
+                        .map(BEvent::getName)
+                        .collect(Collectors.toList()), failure[0]);
+                assertTrue(LOG.contains("before it") && !LOG.contains("after it"), LOG.toString());
+                LOG.clear();
             }
         }
-        assertEquals(List.of(), LOG);
     }
 
     @Test
-    void aJavaExceptionOrAFailedAssertionInAnInterruptHandlerIsDropped() {
-        for (String statement : new String[]{"java.lang.Integer.parseInt('x')", "bp.ASSERT(false, 'lost')"}) {
-            for (boolean ofEndedCopy : new boolean[]{true, false}) {
-                TestSupport.Outcomes outcomes = runAndVerify(handler(ofEndedCopy, statement));
+    void aFailedAssertionInAnInterruptHandlerStopsTheRunAndIsAViolation() {
+        for (boolean ofEndedCopy : new boolean[]{true, false}) {
+            String bthreadName = ofEndedCopy ? "Live copy: c [r1]" : "interrupted";
 
-                outcomes.assertAgree();
-                assertEquals(List.of(), outcomes.errors, statement);
-                assertEquals(List.of(), outcomes.failedAssertions, statement);
-                assertFalse(outcomes.verification.isViolationFound(), statement);
-                assertEquals(List.of("move", "next"), outcomes.runEvents);
-            }
+            TestSupport.Outcomes outcomes = runAndVerify(handler(ofEndedCopy, "bp.ASSERT(false, 'lost')"));
+
+            outcomes.assertAgree();
+            assertEquals(List.of("move"), outcomes.runEvents);
+            assertEquals(List.of(), outcomes.errors);
+            assertEquals(1, outcomes.failedAssertions.size());
+            assertFailedAssertion("lost", bthreadName, outcomes.failedAssertions.get(0));
+            Violation violation = outcomes.verification.getViolation().orElseThrow();
+            assertTrue(violation instanceof DetectedSafetyViolation, violation.describe());
+            assertFailedAssertion("lost", bthreadName, ((DetectedSafetyViolation) violation).getDetectedViolation());
+            // the handler ran, and ended at the assertion
+            assertTrue(LOG.contains("before it") && !LOG.contains("after it"), LOG.toString());
+            LOG.clear();
         }
-        // the handler ends at the statement
-        assertEquals(List.of(), LOG);
+    }
+
+    private static void assertFailedAssertion(String message, String bthreadName, SafetyViolationTag tag) {
+        assertTrue(tag instanceof FailedAssertionViolation, tag.toString());
+        assertEquals(message, tag.getMessage());
+        assertEquals(bthreadName, ((FailedAssertionViolation) tag).getBThreadName());
     }
 
     @Test
