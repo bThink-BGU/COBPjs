@@ -48,7 +48,7 @@ Defines a named query. See [named queries](sql-rules.md#named-queries) for what 
 
 * **Arguments:** `name`, a string; `sql`, one `SELECT`, `WITH`, `VALUES` or `TABLE` statement. It takes no parameters.
 * **Returns:** nothing.
-* **Errors:** the name is already defined; a third argument is given (there is no key option); the statement is not a single read. When the program starts: the query selects no primary key, misses a part of a table's key, has two result columns with the same name, or gives two results with the same identity.
+* **Errors:** the name is already defined; a third argument is given (there is no key option); the statement is not a single read. When the program starts: the SQL fails in the database, for example on an unknown table or column; the query selects no primary key, misses a part of a table's key, has two result columns with the same name, or gives two results with the same identity.
 
 ### `ctx.effect(eventName, sqlOrFunction)`
 
@@ -56,7 +56,7 @@ Defines what selecting an event with this name does. See [Effects](#effects).
 
 * **Arguments:** `eventName`, a string; `sqlOrFunction`, either a string of SQL statements or `function (db, e)`. In the function, `e` is the event: `e.name` and `e.data`.
 * **Returns:** nothing.
-* **Errors:** the event already has an effect (one effect per name); the second argument is neither a string nor a function. The statements of an SQL effect are run only when the effect is applied, so a mistake in them, such as a statement kind that effects do not accept, is reported then.
+* **Errors:** the event already has an effect (one effect per name); the second argument is neither a string nor a function. Text that the SQL rules reject in any statement ([rejected features](sql-rules.md#rejected) and [braces, control characters and numbers](sql-rules.md#braces-control-characters-and-numbers)) is reported at definition, and the program does not start. The statements of an SQL effect run only when the effect is applied, so other mistakes, such as a statement kind that effects do not accept or an unknown column, are reported then.
 
 ### `ctx.bthread(name, queryName, fn, options)`
 
@@ -80,7 +80,7 @@ The reads return [read-only rows](#seeds-and-rows).
 
 * **Arguments:** one `SELECT`, `WITH`, `VALUES` or `TABLE` statement; `params` (optional), an object with the parameter values.
 * **Returns:** an array of rows, in the [order of results](sql-rules.md#order-of-results).
-* **Errors:** the statement is not a single read; a parameter without a value.
+* **Errors:** the statement is not a single read; a parameter without a value; two result columns with the same name.
 
 In a function effect, `ctx.runQuery` sees the changes the effect has made so far. It cannot be called while an SQL effect is applied, for example from a getter in the event data; use a function effect to read.
 
@@ -104,7 +104,7 @@ In a function effect, `ctx.runQuery` sees the changes the effect has made so far
 
 * **Arguments:** one `SELECT`, `WITH`, `VALUES` or `TABLE` statement; `params` (optional). It takes a statement, not the name of a named query; use `ctx.runQuery(name)` for that.
 * **Returns:** an array of rows, which includes the changes the effect has made so far.
-* **Errors:** the statement is not a single read; a parameter without a value. Outside a function effect: `db is available only inside an effect function`.
+* **Errors:** the statement is not a single read; a parameter without a value; two result columns with the same name. Outside a function effect: `db is available only inside an effect function`. A `db` object that was kept from an effect and is used afterwards: `db can be used only while its effect runs`.
 
 ### `db.exec(sql, params)`
 
@@ -112,7 +112,7 @@ Changes the context.
 
 * **Arguments:** one or more `INSERT`, `UPDATE`, `DELETE` or `MERGE` statements; `params` (optional).
 * **Returns:** the number of changed rows.
-* **Errors:** another kind of statement; a parameter without a value; the statement fails. Outside a function effect: `db is available only inside an effect function`.
+* **Errors:** another kind of statement; a parameter without a value; the statement fails. Outside a function effect: `db is available only inside an effect function`. A `db` object that was kept from an effect and is used afterwards: `db can be used only while its effect runs`.
 
 ## Effects
 

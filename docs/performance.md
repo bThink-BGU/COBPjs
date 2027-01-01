@@ -16,6 +16,9 @@ The full results, method and limits are in [docs/benchmarks.md](https://github.c
 * AMD Ryzen 9 5900X (12 cores, 24 logical processors), 128 GB RAM, Windows 11 Pro 10.0.26300, Java HotSpot 25.0.5.1 LTS with default options, Maven 3.10.3. A desktop machine that was not reserved for the measurement.
 * Old: BPjs 0.13.0, Rhino 1.8.0, no H2. New: BPjs 0.15.0-cobp-hook, Rhino 1.9.1, H2 2.2.224.
 * Each case and mode ran in a JVM of its own: one warm-up run, then three runs, and the median of the three is reported. A case whose first run takes more than 2 minutes is run once. A single run is stopped after 10 minutes.
+* The time of a run covers creating the b-program (and with it the context) and verifying or running it. On the new side it also covers closing it.
+* Verification: maximum trace length 2000. The inspections are the default set, except for TicTacToe, which inspects failed assertions only.
+* Runs of under a second, such as HotCold's 378 ms, vary by tens of percent between repetitions; read them as orders of magnitude.
 
 ### Faster
 

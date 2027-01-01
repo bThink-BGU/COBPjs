@@ -98,7 +98,7 @@ it reports the failed assertion `A light is on in an empty room`, with the trace
 ## What the library guarantees
 
 * The effect of an event runs right after the event is selected, and before any b-thread continues.
-* The context is part of the program state, so BPjs [verification and serialization](verification.md) work.
+* The context is part of the program state, so BPjs [verification and serialization](verification.md) work. Reading a serialized snapshot in another b-program needs [portable snapshots](verification.md#serialization-and-portable-snapshots).
 
 ## Where to go next
 

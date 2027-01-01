@@ -2,7 +2,7 @@
 
 This tutorial builds one program step by step. A person enters a room and leaves it, and the light should be on only while somebody is there. The result is the [complete example](index.md#a-complete-example) of the front page.
 
-The program lives in two files, `dal.js` (data) and `bl.js` (behavior). After each step you can run it from a clone of the repository:
+The program lives in two files, `dal.js` (data) and `bl.js` (behavior). Create them in the root folder of a clone of the repository. After each step you can run the program from that folder:
 
 ```powershell
 mvn -q compile exec:java "-Dexec.args=dal.js bl.js"

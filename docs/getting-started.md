@@ -16,7 +16,7 @@ mvn install "-Dmaven.test.skip=true"
 
 This installs `0.15.0-cobp-hook`, without running BPjs's tests.
 
-The `Build and test` workflow of the COBPjs repository installs it the same way and then runs the tests, on every pull request to `develop` and on every merge into it. The release and JitPack workflows do not install it, so they cannot build until then.
+The `Build and test` workflow of the COBPjs repository installs it the same way and then runs the tests, on every pull request to `develop` and on every merge into it. The release and JitPack workflows do not install it, so they cannot build until the hook is part of a BPjs release.
 
 ## Build COBPjs and add the dependency
 
@@ -39,7 +39,6 @@ Run `mvn install` in the [COBPjs repository](https://github.com/bThink-BGU/COBPj
 The imports below are the imports for all the Java samples on this site.
 
 ```java
-// the imports for all the Java samples in this README
 import il.ac.bgu.cs.bp.bpjs.analysis.DfsBProgramVerifier;
 import il.ac.bgu.cs.bp.bpjs.analysis.ExecutionTraceInspections;
 import il.ac.bgu.cs.bp.bpjs.analysis.VerificationResult;

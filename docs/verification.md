@@ -38,8 +38,7 @@ try (ContextBProgram bprog = new ContextBProgram(
 
 ## What is part of the state
 
-* The content of the context's tables.
-* The b-threads, among them the live copies of the contextual b-threads.
+Besides what BPjs keeps in every program state (the b-threads, among them the live copies of the contextual b-threads, the program store `bp.store` and the queue of external events), the state holds the content of the context's tables.
 
 The context is kept in the program's store, under the key `COBP.context`, which b-threads cannot write. SQL through which state that is not part of the context could reach the program, such as session variables or sequences, is [rejected](reference/sql-rules.md#rejected).
 
