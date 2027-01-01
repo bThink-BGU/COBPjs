@@ -1,6 +1,8 @@
 package il.ac.bgu.cs.bp.bpjs.context;
 
+import il.ac.bgu.cs.bp.bpjs.analysis.DfsBProgramVerifier;
 import il.ac.bgu.cs.bp.bpjs.analysis.ExecutionTrace;
+import il.ac.bgu.cs.bp.bpjs.analysis.ExecutionTraceInspection;
 import il.ac.bgu.cs.bp.bpjs.analysis.VerificationResult;
 import il.ac.bgu.cs.bp.bpjs.analysis.violations.DetectedSafetyViolation;
 import il.ac.bgu.cs.bp.bpjs.analysis.violations.Violation;
@@ -15,11 +17,13 @@ import il.ac.bgu.cs.bp.bpjs.model.StorageModificationStrategy;
 import il.ac.bgu.cs.bp.bpjs.model.StringBProgram;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -28,6 +32,7 @@ import static il.ac.bgu.cs.bp.bpjs.context.TestSupport.run;
 import static il.ac.bgu.cs.bp.bpjs.context.TestSupport.runAndVerify;
 import static il.ac.bgu.cs.bp.bpjs.context.TestSupport.runToError;
 import static il.ac.bgu.cs.bp.bpjs.context.TestSupport.verify;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -212,7 +217,7 @@ class EffectsAndReadsTest {
 
     @Test
     void aStoreWriteAndAnEffectOfTheSameStepAreBothSeenAfterTheEvent() {
-        // The write of count is pending when enter is selected, and the effect of enter changes the context.
+        // The write of count is applied before enter is selected, and the effect of enter changes the context.
         // The states: before enter; after it, with the live copy of r1 requesting and w waiting for it; after
         // the copy's event, with w requesting; after w's event, with no b-thread. One event leads from each of
         // the first three to the next: 4 states, 3 edges.
@@ -273,10 +278,10 @@ class EffectsAndReadsTest {
     }
 
     @Test
-    void anEffectNeitherUndoesNorDelaysAPendingStoreChange() {
-        // Each write of mine is pending while an effect is applied: an SQL effect, which cannot name the store,
-        // and a function effect, whose calls of bp.store are refused. The one b-thread requests one event at a
-        // time, and no state repeats: a state before each of the four events and one after them, 4 edges.
+    void anEffectKeepsTheStoreWritesOfBThreadsAndCannotUseTheStore() {
+        // Each write of mine is in the store while an effect is applied: an SQL effect, which cannot name the
+        // store, and a function effect, whose calls of bp.store are refused. The one b-thread requests one event
+        // at a time, and no state repeats: a state before each of the four events and one after them, 4 edges.
         assertRunsAndVerifies(List.of("enter", "mine=1 n=1", "leaveAll", "mine=2 n=0"), 5, 4,
                 "ctx.effect('leaveAll', function (db) {",
                 "  const refused = function (call) {",
@@ -527,12 +532,13 @@ class EffectsAndReadsTest {
      * Two verifications of a program with DAL find the refusal of a write of the reserved key, in the step that
      * the last event of the trace starts, or in the first step if the trace is empty. The step that fails leads
      * to no state and is no edge. So a trace of one event gives 1 state, the initial one, and no edge, and an
-     * empty trace gives neither. The context is not looked at: the refused write leads to no state that could
-     * be read, and no event is selected after it, so there is no effect to miss.
+     * empty trace gives neither. The states of the counterexample hold the initial context.
      */
     private static void assertVerificationRefuses(List<String> trace, String... behaviour) {
         for (int i = 0; i < 2; i++) {
-            VerificationResult result = verify(program(DAL, String.join("\n", behaviour)));
+            BProgram bprog = program(DAL, String.join("\n", behaviour));
+
+            VerificationResult result = verify(bprog);
 
             assertTrue(result.isViolationFound(), "a violation was expected");
             Violation violation = result.getViolation().orElseThrow();
@@ -543,11 +549,18 @@ class EffectsAndReadsTest {
                     .collect(Collectors.toList()));
             assertEquals(trace.size(), result.getScannedStatesCount(), "states");
             assertEquals(0, result.getScannedEdgesCount(), "edges");
+            violation.getCounterExampleTrace().getNodes().stream()
+                    .filter(node -> node.getState() != null)
+                    .forEach(node -> assertEquals(List.of(), occupied(bprog, node.getState())));
         }
     }
 
-    /** The run selects the events of the trace, and then reports the refusal. No effect is applied after it. */
-    private static void assertRunRefuses(List<String> trace, List<Object> occupiedAtTheEnd, String... behaviour) {
+    /**
+     * The run selects the events of the trace, and then reports the refusal. The context of the state the last
+     * event was selected in, if there was one, has no occupied room, and the engine holds the given number of
+     * images: the initial one and one for each effect that changed it.
+     */
+    private static void assertRunRefuses(List<String> trace, int images, String... behaviour) {
         BProgram bprog = program(DAL, String.join("\n", behaviour));
         TestSupport.SnapshotRecorder recorder = bprog.setEventSelectionStrategy(new TestSupport.SnapshotRecorder());
         List<BEvent> events = new ArrayList<>();
@@ -556,25 +569,22 @@ class EffectsAndReadsTest {
 
         assertTrue(error.getMessage().contains(RESERVED), error::getMessage);
         assertEquals(trace, names(events));
-        // the state the last event was selected in, which no state follows
-        BProgramSyncSnapshot last = recorder.snapshots().get(recorder.snapshots().size() - 1);
-        assertEquals(occupiedAtTheEnd, occupied(bprog, last));
-        // the initial image, and the one of an effect that was applied before the write, if there was one
-        assertEquals(occupiedAtTheEnd.isEmpty() ? 1 : 2, ContextBProgram.engineOf(bprog).imageCount(),
-                "an effect made another image");
+        assertEquals(trace.size(), recorder.snapshots().size());
+        recorder.snapshots().forEach(state -> assertEquals(List.of(), occupied(bprog, state)));
+        assertEquals(images, ContextBProgram.engineOf(bprog).imageCount(), "images");
     }
 
     @Test
-    void aWriteOfTheReservedKeyIsReportedWhenTheNextEventIsSelected() {
-        String writer = bthread("w",
-                "sync({request: Event('a')})",
-                "bp.store.put('COBP.context', 1)",
-                ENTER_R1);
+    void aWriteOfTheReservedKeyIsReportedBeforeAnotherEventIsSelected() {
+        for (String write : List.of("bp.store.put('COBP.context', 1)", "bp.store.remove('COBP.context')")) {
+            String writer = bthread("w",
+                    "sync({request: Event('a')})",
+                    write,
+                    ENTER_R1);
 
-        // the run reports it once enter is selected, before the effect of enter
-        assertRunRefuses(List.of("a", "enter"), List.of(), writer);
-        // verification reports it already when it reaches the state after a, in which enter is not yet selected
-        assertVerificationRefuses(List.of("a"), writer);
+            assertRunRefuses(List.of("a"), 1, writer);
+            assertVerificationRefuses(List.of("a"), writer);
+        }
     }
 
     @Test
@@ -583,13 +593,13 @@ class EffectsAndReadsTest {
                 "bp.store.put('COBP.context', 1)",
                 ENTER_R1);
 
-        assertRunRefuses(List.of("enter"), List.of(), writer);
+        assertRunRefuses(List.of(), 1, writer);
         assertVerificationRefuses(List.of(), writer);
     }
 
     /**
      * A read needs a context under the key, so after a write that took it away, by another value or by removal,
-     * it fails before any event could apply the write.
+     * it fails before the b-thread reaches its next sync.
      */
     @Test
     void aReadOfTheContextAfterAWriteOfTheReservedKeyFailsAtOnce() {
@@ -608,22 +618,15 @@ class EffectsAndReadsTest {
         }
     }
 
-    /** The context is still under the key, so the read succeeds, and only the write is there to be refused. */
+    /** The context is still under the key, so the read succeeds, and the write is refused at the sync. */
     @Test
-    void aReadOfTheContextAfterPuttingItBackDoesNotReportTheWrite() {
+    void aReadOfTheContextAfterPuttingItBackSucceedsAndTheWriteIsRefused() {
         for (String write : List.of("bp.store.put('COBP.context', bp.store.get('COBP.context'))",
                 "bp.store.keys().forEach(function (k) { bp.store.put(k, bp.store.get(k)) })")) {
-            // a last step, which no event follows; the assertion shows that the read answers
+            // a last step, which no event follows; a failed assertion instead of the refusal would fail the test
             String writer = bthread("w", ENTER_R1, write, "bp.ASSERT(ctx.runQuery('Occupied').length == 1, 'read')");
-            BProgram bprog = program(DAL, writer);
-            List<BEvent> events = new ArrayList<>();
 
-            // throws if the run reports anything
-            BProgramSyncSnapshot end = TestSupport.runToLastSnapshot(bprog, events);
-
-            assertEquals(List.of("enter"), names(events), write);
-            assertEquals(List.of("r1"), occupied(bprog, end), write);
-            assertEquals(List.of("enter"), run(program(DAL, writer)), write);
+            assertRunRefuses(List.of("enter"), 2, writer);
             assertVerificationRefuses(List.of("enter"), writer);
         }
     }
@@ -651,7 +654,7 @@ class EffectsAndReadsTest {
                     writesAfterEnterAndEnds(write),
                     bthread("other", ENTER_R1, "sync({request: Event('x')})")};
 
-            assertRunRefuses(List.of("enter", "x"), List.of("r1"), behaviour);
+            assertRunRefuses(List.of("enter"), 2, behaviour);
             assertVerificationRefuses(List.of("enter"), behaviour);
         }
     }
@@ -677,7 +680,7 @@ class EffectsAndReadsTest {
                 "})",
                 bthread("w", ENTER_R1)};
 
-        assertRunRefuses(List.of("enter", "enter"), List.of("r1"), behaviour);
+        assertRunRefuses(List.of("enter"), 2, behaviour);
         assertVerificationRefuses(List.of("enter"), behaviour);
     }
 
@@ -689,7 +692,7 @@ class EffectsAndReadsTest {
                 "bp.store.keys().forEach(function (k) { bp.store.remove(k) })",
                 ENTER_R1);
 
-        assertRunRefuses(List.of("a", "enter"), List.of(), writer);
+        assertRunRefuses(List.of("a"), 1, writer);
         assertVerificationRefuses(List.of("a"), writer);
     }
 
@@ -702,71 +705,73 @@ class EffectsAndReadsTest {
                 "bp.store.keys().forEach(function (k) { bp.store.put(k, bp.store.get(k)) })",
                 ENTER_R1);
 
-        assertRunRefuses(List.of("a", "enter"), List.of(), writer);
+        assertRunRefuses(List.of("a"), 1, writer);
         assertVerificationRefuses(List.of("a"), writer);
     }
 
-    /**
-     * When no event is selected after the write, nothing applies it, so a run ends as if there were none. A
-     * verification applies the changes of every state it reaches, and reports it.
-     */
     @Test
-    void aWriteOfTheReservedKeyThatNoEventFollowsIsDroppedByARunAndRefusedByVerification() {
-        for (String write : List.of("bp.store.put('COBP.context', 1)", "bp.store.remove('COBP.context')")) {
+    void aWriteOfTheReservedKeyThatNoEventFollowsIsRefused() {
+        for (String write : List.of("bp.store.put('COBP.context', 1)", "bp.store.remove('COBP.context')",
+                "bp.store.keys().forEach(function (k) { bp.store.remove(k) })",
+                "bp.store.keys().forEach(function (k) { bp.store.put(k, bp.store.get(k)) })")) {
             // in the last step of the b-thread, and by one that goes on to wait
             for (String then : List.of("", "sync({waitFor: Event('never')})")) {
                 String writer = bthread("w", ENTER_R1, write, then);
-                BProgram bprog = program(DAL, writer);
-                List<BEvent> events = new ArrayList<>();
 
-                // throws if the run reports anything
-                BProgramSyncSnapshot end = TestSupport.runToLastSnapshot(bprog, events);
-
-                assertEquals(List.of("enter"), names(events), write);
-                assertEquals(List.of("r1"), occupied(bprog, end), write);
-                assertTrue(((StorageConsolidationResult.Success) end.getStoreChanges()).getUpdates()
-                        .containsKey(ContextBProgram.STORE_KEY), "the change is pending");
-                assertEquals(List.of("enter"), run(program(DAL, writer)), write);
+                assertRunRefuses(List.of("enter"), 2, writer);
                 assertVerificationRefuses(List.of("enter"), writer);
             }
         }
     }
 
-    /** The conflict is BPjs's own, and no b-thread is resumed, so the effect of the event is not applied. */
-    @Test
-    void conflictingWritesOfRegularBThreadsAreBPjsStorageConflict() {
-        String[] behaviour = {
-                bthread("x", "bp.store.put('mine', 1)", "sync({waitFor: Event('enter', {room: 'r1'})})"),
-                bthread("y", "bp.store.put('mine', 2)", "sync({waitFor: Event('enter', {room: 'r1'})})"),
-                bthread("z", ENTER_R1)};
-
+    /**
+     * BPjs's own storage conflict, which the run and two verifications report in the step that the last event of
+     * the trace starts. The state that holds the violation has the given occupied rooms, which are those before
+     * the conflicting writes, and neither of them.
+     */
+    private static void assertStorageConflict(String key, List<String> trace, List<Object> occupiedRooms,
+            String... behaviour) {
         TestSupport.Outcomes outcomes = runAndVerify(DAL, String.join("\n", behaviour));
 
         outcomes.assertAgree();
-        assertEquals(List.of("enter"), outcomes.runEvents);
+        assertEquals(trace, outcomes.runEvents);
         assertTrue(outcomes.errors.isEmpty(), outcomes.errors::toString);
         assertEquals(1, outcomes.failedAssertions.size());
         assertTrue(outcomes.failedAssertions.get(0).getMessage().contains("Storage conflict"));
-        assertTrue(outcomes.failedAssertions.get(0).getMessage().contains("mine"));
+        assertTrue(outcomes.failedAssertions.get(0).getMessage().contains(key));
         for (int i = 0; i < 2; i++) {
             BProgram verified = program(DAL, String.join("\n", behaviour));
             VerificationResult result = verify(verified);
             Violation violation = result.getViolation().orElseThrow();
             assertTrue(violation.describe().contains("Storage conflict"), violation::describe);
-            // the initial state and, over one edge, the state that holds the violation
-            assertEquals(2, result.getScannedStatesCount(), "states");
-            assertEquals(1, result.getScannedEdgesCount(), "edges");
-            violation.getCounterExampleTrace().getNodes()
-                    .forEach(node -> assertEquals(List.of(), occupied(verified, node.getState())));
+            // one state and one edge for each event, and the state that holds the violation
+            assertEquals(trace.size() + 1, result.getScannedStatesCount(), "states");
+            assertEquals(trace.size(), result.getScannedEdgesCount(), "edges");
+            List<BProgramSyncSnapshot> states = violation.getCounterExampleTrace().getNodes().stream()
+                    .map(node -> node.getState())
+                    .collect(Collectors.toList());
+            BProgramSyncSnapshot last = states.get(states.size() - 1);
+            assertEquals(occupiedRooms, occupied(verified, last));
+            assertFalse(last.getDataStore().containsKey("mine"));
         }
-
-        BProgram bprog = program(DAL, String.join("\n", behaviour));
-        TestSupport.SnapshotRecorder recorder = bprog.setEventSelectionStrategy(new TestSupport.SnapshotRecorder());
-        assertThrows(AssertionError.class, () -> run(bprog));
-        assertEquals(List.of(), occupied(bprog, recorder.snapshots().get(0)));
-        assertEquals(1, ContextBProgram.engineOf(bprog).imageCount(), "an effect made another image");
     }
 
+    @Test
+    void conflictingWritesOfRegularBThreadsAreBPjsStorageConflict() {
+        // before the first event
+        assertStorageConflict("mine", List.of(), List.of(),
+                bthread("x", "bp.store.put('mine', 1)", "sync({waitFor: Event('never')})"),
+                bthread("y", "bp.store.put('mine', 2)", "sync({waitFor: Event('never')})"),
+                bthread("z", ENTER_R1));
+        // in the step of an effect, which is kept
+        for (String key : List.of("mine", "COBP.context")) {
+            assertStorageConflict(key, List.of("enter"), List.of("r1"),
+                    writesAfterEnterAndEnds("bp.store.put('" + key + "', 1)"),
+                    bthread("y", "sync({waitFor: Event('enter', {room: 'r1'})})",
+                            "bp.store.put('" + key + "', 2)"),
+                    bthread("z", ENTER_R1, "sync({request: Event('x')})"));
+        }
+    }
     private static final String FORKING = String.join("\n",
             "bp.registerBThread('forker', function () {",
             "  bp.sync({request: bp.Event('enter', {room: 'r1'})})",
@@ -1684,5 +1689,91 @@ class EffectsAndReadsTest {
         BProgram bprog = program(DAL);
 
         assertThrows(IllegalStateException.class, () -> ContextBProgram.install(bprog, true));
+    }
+
+    @Test
+    void anInterruptHandlerRunsAfterTheEffectAndCannotReadTheContext() {
+        // The handler queues an external event that says what the effect had done, and what a read gave.
+        TestSupport.Outcomes outcomes = runAndVerify(DAL,
+                "const applied = new java.util.concurrent.atomic.AtomicBoolean()",
+                "ctx.effect('go', function (db) {",
+                "  db.exec('UPDATE room SET occupied = TRUE')",
+                "  applied.set(true)",
+                "})",
+                bthread("interrupted",
+                        "bp.setInterruptHandler(function () {",
+                        "  let seen",
+                        "  try { seen = 'n=' + ctx.runQuery('Occupied').length } catch (e) {",
+                        "    seen = String(e.message).includes('read only from a b-thread or an effect') ? 'refused' : e",
+                        "  }",
+                        "  bp.enqueueExternalEvent(bp.Event('handler: applied=' + applied.get() + ' ' + seen))",
+                        "})",
+                        "sync({waitFor: Event('never'), interrupt: Event('go')})"),
+                bthread("requester", "sync({request: Event('go')})", "sync({waitFor: Event('never')})"));
+
+        outcomes.assertAgree();
+        assertFalse(outcomes.verification.isViolationFound());
+        assertEquals(List.of("go", "handler: applied=true refused"), outcomes.runEvents);
+    }
+    private static final String UNCHANGING = String.join("\n",
+            "ctx.effect('vacate', `UPDATE room SET occupied = FALSE WHERE id = :room`)",
+            "bthread('bt', function () {",
+            "  sync({request: Event('vacate', {room: 'nosuch'})})",
+            "  sync({request: Event('after')})",
+            "})");
+
+    @Test
+    void anEffectThatChangesNothingStoresNothing() {
+        BProgram bprog = program(DAL, UNCHANGING);
+        TestSupport.SnapshotRecorder recorder = bprog.setEventSelectionStrategy(new TestSupport.SnapshotRecorder());
+
+        assertEquals(List.of("vacate", "after"), run(bprog));
+
+        BProgramSyncSnapshot before = recorder.snapshots().get(0);
+        assertSame(before.getDataStore().get(ContextBProgram.STORE_KEY),
+                recorder.snapshots().get(1).getDataStore().get(ContextBProgram.STORE_KEY));
+        BEvent vacate = before.getBThreadSnapshots().iterator().next().getSyncStatement().getRequest()
+                .iterator().next();
+        assertTrue(bprog.getStorageModificationStrategy().eventSelected(vacate, before).getUpdates().isEmpty());
+    }
+
+    @Test
+    void anEffectThatChangesNothingKeepsTheImageUnderVerification() {
+        List<Object> images = new ArrayList<>();
+        DfsBProgramVerifier verifier = new DfsBProgramVerifier();
+        verifier.addInspection(ExecutionTraceInspection.named("images", trace -> {
+            trace.getNodes().forEach(node -> images.add(node.getState().getDataStore().get(ContextBProgram.STORE_KEY)));
+            return Optional.empty();
+        }));
+
+        VerificationResult result = assertDoesNotThrow(() -> verifier.verify(program(DAL, UNCHANGING)));
+
+        assertFalse(result.isViolationFound());
+        assertEquals(3, result.getScannedStatesCount(), "states");
+        assertNotNull(images.get(0));
+        images.forEach(image -> assertSame(images.get(0), image));
+    }
+
+    @Test
+    void theHookRefusesAnEventWhoseStrategyStepDidNotRun() {
+        EffectStep step = new EffectStep();
+        BEvent event = new BEvent("go");
+
+        try (ContextEngine engine = new ContextEngine()) {
+            ContextHook hook = new ContextHook(engine, step);
+
+            assertDidNotRun(() -> hook.afterEventSelected(event, null));
+            // a step of an equal event is not the step of this one
+            step.set(new EffectStep.Outcome(new BEvent("go"), null, null, null));
+            assertDidNotRun(() -> hook.afterEventSelected(event, null));
+            // and an outcome is taken once; with no change of the context, the hook does not use its HookContext
+            step.set(new EffectStep.Outcome(event, null, null, null));
+            hook.afterEventSelected(event, null);
+            assertDidNotRun(() -> hook.afterEventSelected(event, null));
+        }
+    }
+    private static void assertDidNotRun(Executable hookCall) {
+        IllegalStateException e = assertThrows(IllegalStateException.class, hookCall);
+        assertTrue(e.getMessage().contains("strategy's step did not run"), e.getMessage());
     }
 }

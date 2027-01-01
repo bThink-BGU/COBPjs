@@ -198,8 +198,8 @@ class SerializationTest {
         }
     }
 
-    /** A regular b-thread whose store write is pending after an effect, and a live copy for every room entered. */
-    private static final String PENDING = String.join("\n",
+    /** A regular b-thread that writes the store after an effect, and a live copy for every room entered. */
+    private static final String STORING = String.join("\n",
             "ctx.bthread('watch', 'Occupied', function (room) {",
             "  sync({waitFor: named('go')})",
             "  bp.ASSERT(bp.store.get('count') == 1, 'copy: count ' + bp.store.get('count'))",
@@ -233,21 +233,21 @@ class SerializationTest {
                         .collect(Collectors.toList()));
     }
 
-    /** The snapshot after enter: its context is changed, and its store write is not applied yet. */
-    private BProgramSyncSnapshot pendingAfterEnter(BProgram bprog) throws InterruptedException {
+    /** The snapshot after enter: its context is changed, and its store holds the write that followed. */
+    private BProgramSyncSnapshot afterEnter(BProgram bprog) throws InterruptedException {
         BProgramSyncSnapshot before = start(bprog);
         Object initial = image(before);
+        assertFalse(before.getDataStore().containsKey("count"));
         BProgramSyncSnapshot snapshot = trigger(before, "enter");
         assertNotEquals(initial, image(snapshot));
-        assertFalse(snapshot.getDataStore().containsKey("count"));
-        assertEquals(1, ((Number) snapshot.getNextDataStore().get("count")).intValue());
+        assertEquals(1, ((Number) snapshot.getDataStore().get("count")).intValue());
         return snapshot;
     }
 
     @Test
-    void aSnapshotWithAPendingStoreChangeContinuesAsTheOriginalDoes() throws Exception {
-        BProgram bprog = program(DAL, PENDING);
-        BProgramSyncSnapshot snapshot = pendingAfterEnter(bprog);
+    void aSnapshotAfterAnEffectAndAStoreWriteContinuesAsTheOriginalDoes() throws Exception {
+        BProgram bprog = program(DAL, STORING);
+        BProgramSyncSnapshot snapshot = afterEnter(bprog);
 
         BProgramSyncSnapshot clone = BProgramSyncSnapshotCloner.clone(snapshot);
         BProgramIO copyMode = BProgramIO.forCopying(bprog);
@@ -265,24 +265,24 @@ class SerializationTest {
     }
 
     @Test
-    void anotherBProgramContinuesASnapshotWithAPendingStoreChange() throws Exception {
-        BProgram writer = program(DAL, PENDING);
+    void anotherBProgramContinuesASnapshotAfterAnEffectAndAStoreWrite() throws Exception {
+        BProgram writer = program(DAL, STORING);
         engine(writer).setPortableSnapshots(true);
-        byte[] bytes = new BProgramIO(writer).serialize(pendingAfterEnter(writer));
+        byte[] bytes = new BProgramIO(writer).serialize(afterEnter(writer));
         engine(writer).close();
-        BProgram reader = program(DAL, PENDING);
+        BProgram reader = program(DAL, STORING);
         start(reader);
 
         assertContinues(readBack(reader, bytes));
     }
 
     @Test
-    void aProgramWithPendingStoreChangesAndEffectsVerifies() {
+    void aProgramWithStoreWritesAndEffectsVerifies() {
         // The states: before enter; before go; and after go, one for each set of the three events requested
         // there that were already selected, 8 in all: 10 states. The edges: enter, go, and the 12 of the cube
         // of three independent events: 14.
         for (int i = 0; i < 2; i++) {
-            VerificationResult result = TestSupport.verify(program(DAL, PENDING));
+            VerificationResult result = TestSupport.verify(program(DAL, STORING));
 
             assertFalse(result.isViolationFound(), () -> result.getViolation().orElseThrow().describe());
             assertEquals(10, result.getScannedStatesCount(), "states");

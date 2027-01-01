@@ -1,15 +1,11 @@
 package il.ac.bgu.cs.bp.bpjs.context;
 
-import il.ac.bgu.cs.bp.bpjs.exceptions.BPjsRuntimeException;
-import il.ac.bgu.cs.bp.bpjs.execution.tasks.FailedAssertionException;
 import il.ac.bgu.cs.bp.bpjs.model.BEvent;
 import il.ac.bgu.cs.bp.bpjs.model.BThreadSyncSnapshot;
 import il.ac.bgu.cs.bp.bpjs.model.HookContext;
 import il.ac.bgu.cs.bp.bpjs.model.SyncSnapshotHook;
 import org.mozilla.javascript.Context;
 import org.mozilla.javascript.Function;
-import org.mozilla.javascript.NativeArray;
-import org.mozilla.javascript.NativeObject;
 import org.mozilla.javascript.Scriptable;
 import org.mozilla.javascript.ScriptableObject;
 
@@ -19,8 +15,8 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
- * Keeps the context image in the store, applies the effect of each selected event to it, and keeps a live
- * copy of each contextual b-thread for every result of its query.
+ * Puts the first context image into the store and keeps a live copy of each contextual b-thread for every
+ * result of its query. {@link ContextStorageStrategy} applies the effects of selected events to the image.
  */
 final class ContextHook implements SyncSnapshotHook {
 
@@ -29,35 +25,38 @@ final class ContextHook implements SyncSnapshotHook {
 
     private final ContextEngine engine;
 
-    ContextHook(ContextEngine engine) {
+    private final EffectStep step;
+
+    ContextHook(ContextEngine engine, EffectStep step) {
         this.engine = engine;
+        this.step = step;
     }
 
+    /** Puts the first image into the store and starts a live copy for every result it has. */
     @Override
     public void beforeStart(HookContext hc) {
         ContextImage image = engine.start();
-        hc.putInStore(ContextBProgram.STORE_KEY, image);
+        hc.getBProgram().getStore().put(ContextBProgram.STORE_KEY, image);
         for (ContextEngine.CbtDef cbt : engine.cbts()) {
             QueryResult result = engine.results(image, cbt.query);
             spawn(cbt, result, result.identities(), hc.getGlobalScope());
         }
     }
 
+    /**
+     * Ends the live copies whose result the event's effect removed and starts those of new results, or throws
+     * the assertion that failed in the effect.
+     */
     @Override
     public void afterEventSelected(BEvent selected, HookContext hc) {
-        ContextImage stored = (ContextImage) hc.getStore().get(ContextBProgram.STORE_KEY);
-        ContextImage before = engine.adopt(stored);
-        ContextImage after = engine.hasEffect(selected.getName())
-                ? applyEffect(before, selected, hc.getGlobalScope())
-                : before;
-        if (after != stored) {
-            hc.putInStore(ContextBProgram.STORE_KEY, after);
+        EffectStep.Outcome outcome = step.take(selected);
+        if (outcome.failedAssertion() != null) {
+            throw outcome.failedAssertion();
         }
-        if (after != before) {
-            updateLiveCopies(before, after, hc);
+        if (outcome.after() != outcome.before()) {
+            updateLiveCopies(outcome.before(), outcome.after(), hc);
         }
     }
-
     private void updateLiveCopies(ContextImage before, ContextImage after, HookContext hc) {
         for (ContextEngine.QueryChange change : engine.changes(before, after)) {
             for (ContextEngine.CbtDef cbt : engine.cbtsOf(change.query)) {
@@ -105,44 +104,5 @@ final class ContextHook implements SyncSnapshotHook {
 
     private static String escaped(String text) {
         return text.replace("\\", "\\\\").replace("[", "\\[");
-    }
-
-    private ContextImage applyEffect(ContextImage image, BEvent selected, Scriptable globalScope) {
-        try {
-            // seeds in the event data show the image before the effect, which the engine has the results of
-            return ContextAccess.applyingEffectTo(image, () -> engine.applyEffect(image, selected.getName(),
-                    ContextJsProxy.params(selected.getData()),
-                    session -> ContextAccess.duringEffect(session, () -> callJs(session, selected, globalScope))));
-        } catch (BPjsRuntimeException e) {
-            // a failed bp.ASSERT is a violation of the program's requirements, not an error in the effect
-            for (Throwable cause = e.getCause(); cause != null; cause = cause.getCause()) {
-                if (cause instanceof FailedAssertionException) {
-                    throw (FailedAssertionException) cause;
-                }
-            }
-            throw e;
-        }
-    }
-
-    private static void callJs(ContextEngine.EffectSession session, BEvent selected, Scriptable globalScope) {
-        // The effect gets a copy of the event: the event itself is part of b-threads' sync statements and of
-        // stored states, which must not change with what the effect does to it.
-        Object original = selected.getData();
-        Object data = original instanceof NativeObject || original instanceof NativeArray
-                ? call(globalScope, "__cobp_copy__", original)
-                : original;
-        // A subclass of BEvent has members that a copy would lack, so it is passed as it is if its data is.
-        BEvent given = data == original && selected.getClass() != BEvent.class
-                ? selected
-                : new BEvent(selected.getName(), data);
-        call(globalScope, "__cobp_effect__",
-                selected.getName(),
-                Context.javaToJS(new EffectDbProxy(session), globalScope),
-                Context.javaToJS(given, globalScope));
-    }
-
-    private static Object call(Scriptable globalScope, String function, Object... arguments) {
-        Function dispatcher = (Function) ScriptableObject.getProperty(globalScope, function);
-        return dispatcher.call(Context.getCurrentContext(), globalScope, globalScope, arguments);
     }
 }

@@ -54,9 +54,9 @@ public class ContextBProgram extends ResourceBProgram implements AutoCloseable {
     /**
      * Attaches the context layer to any b-program that has not been set up yet.
      * <p>
-     * The context sets a storage modification strategy, which keeps b-threads from writing the store key
-     * {@value #STORE_KEY}. So a b-program that already has a strategy of its own is refused, and on a plain
-     * {@link BProgram} the strategy must not be replaced afterwards.
+     * The context sets a storage modification strategy, which applies the effects and keeps b-threads from
+     * writing the store key {@value #STORE_KEY}. So a b-program that already has a strategy of its own is
+     * refused, and on a plain {@link BProgram} the strategy must not be replaced afterwards.
      *
      * @param addLibrarySources whether to prepend {@code base.js} and {@code context.js}; false if the program's
      *                          sources include them.
@@ -79,8 +79,9 @@ public class ContextBProgram extends ResourceBProgram implements AutoCloseable {
         ContextEngine engine = new ContextEngine();
         ContextJsProxy proxy = new ContextJsProxy(engine);
         PROXIES.put(bprog, proxy);
-        bprog.setSyncSnapshotHook(new ContextHook(engine));
-        bprog.setStorageModificationStrategy(new ContextStorageStrategy());
+        EffectStep step = new EffectStep();
+        bprog.setSyncSnapshotHook(new ContextHook(engine, step));
+        bprog.setStorageModificationStrategy(new ContextStorageStrategy(engine, step));
         bprog.putInGlobalScope("ctx_proxy", proxy);
         if (addLibrarySources) {
             LIBRARIES.forEach(library -> bprog.prependSource(source(library)));
