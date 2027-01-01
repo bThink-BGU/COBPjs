@@ -1,0 +1,52 @@
+name: Build and test
+
+# Runs the test suite on every pull request to develop, and again on every merge (push) into it.
+on:
+  pull_request:
+    branches: [develop]
+  push:
+    branches: [develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to a pull request replaces the run of the older one. Runs on develop itself are never cancelled.
+concurrency:
+  group: build-and-test-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 11
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '11'
+          cache: maven
+
+      # COBPjs depends on BPjs 0.15.0-cobp-hook, which exists only on a BPjs branch. Build it from there,
+      # without its tests. Remove this step once the sync snapshot hook is part of a BPjs release and
+      # pom.xml names that release.
+      - name: Install the BPjs build that COBPjs depends on
+        run: |
+          git clone --depth 1 --branch cobp-sync-snapshot-hook https://github.com/bThink-BGU/BPjs.git "$RUNNER_TEMP/BPjs"
+          git -C "$RUNNER_TEMP/BPjs" log -1 --format='BPjs at %h %s'
+          mvn -B -q -f "$RUNNER_TEMP/BPjs/pom.xml" install -Dmaven.test.skip=true
+
+      - name: Run the tests
+        run: mvn -B test
+
+      - name: Keep the test reports of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-reports
+          path: target/surefire-reports
+          if-no-files-found: ignore

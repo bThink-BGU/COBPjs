@@ -19,7 +19,7 @@ The context of a program is an in-memory SQL database (H2). The program defines 
 
 This version (0.7.0) is built from source. The releases up to 0.6.15, including those on JitPack, have an earlier API (see [Migrating from the old API](#migrating-from-the-old-api)).
 
-Building needs Java 11 or later, Maven, and the BPjs build `0.15.0-cobp-hook` (branch `cobp-sync-snapshot-hook` of BPjs) installed in your local Maven repository, until that hook is part of a BPjs release. Until then the CI workflows of this repository cannot build it either.
+Building needs Java 11 or later, Maven, and the BPjs build `0.15.0-cobp-hook` (branch `cobp-sync-snapshot-hook` of BPjs) installed in your local Maven repository, until that hook is part of a BPjs release. The `Build and test` workflow of this repository installs it the same way and then runs the tests, on every pull request to `develop` and on every merge into it. The release and JitPack workflows do not install it, so they cannot build until then.
 
 To install that BPjs build:
 
