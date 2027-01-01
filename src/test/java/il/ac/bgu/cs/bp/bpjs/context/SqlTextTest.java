@@ -209,6 +209,35 @@ class SqlTextTest {
         assertEquals(Set.of("select", "as", "it's;", "from", "piece"), SqlText.identifiers("SELECT 1 AS `it's;` FROM piece"));
         assertEquals(List.of("SELECT `a;b`"), SqlText.splitStatements("SELECT `a;b`"));
     }
+    /** A regular expression that repeats a group can overflow the stack on a long text. */
+    @Test
+    void numbersWithVeryManyUnderscoresAreRead() {
+        String groups = "_1".repeat(100_000);
+        String[] numbers = {"1" + groups, "1." + "1" + groups, "1e1" + groups, ".11" + groups, "0x1" + groups,
+                "0b1" + groups, "0o1" + groups};
+        for (String number : numbers) {
+            String start = number.substring(0, 4);
+            assertTrue(SqlText.isNumber(number), start);
+            assertNull(SqlText.gluedToken("SELECT " + number + " FROM t"), start);
+            assertEquals(number + "_", SqlText.gluedToken("SELECT " + number + "_ FROM t"), start);
+        }
+    }
+
+    /** H2's layer for the JDBC escape syntax ends a block comment at its first end, so it misreads the rest. */
+    @Test
+    void bracesInNestedBlockCommentsAreNotReadable() {
+        for (String sql : new String[]{"SELECT id /* /* x */ { */ FROM t", "SELECT id /* /* x */ } */ FROM t",
+                "SELECT id /* /* x */ {1 */ FROM t", "SELECT id /* {a} /* */ } */ FROM t",
+                "SELECT id /* { /* x */ */ FROM t", "SELECT id /* /* {id} */ */ FROM t"}) {
+            assertTrue(SqlText.unreadableCharacter(sql) == '{' || SqlText.unreadableCharacter(sql) == '}', sql);
+        }
+        for (String sql : new String[]{"SELECT id /* /* x */ y */ FROM t", "SELECT id /* {id} */ FROM t",
+                "SELECT id /* a */ /* } */ FROM t", "SELECT id /*/ { */ FROM t",
+                "SELECT id /* /* x */ */ FROM t -- {id}", "SELECT '/* /* */ {' FROM t"}) {
+            assertEquals(-1, SqlText.unreadableCharacter(sql), sql);
+        }
+    }
+
     /**
      * Over every short text of the characters that numbers are made of, and some longer forms, the accepted
      * numbers are exactly those that H2 reads as one number.

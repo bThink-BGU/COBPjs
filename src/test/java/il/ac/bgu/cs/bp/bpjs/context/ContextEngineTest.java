@@ -388,6 +388,15 @@ class ContextEngineTest {
         }
     }
 
+    /** Without the check, H2 answers some of these with a syntax error that does not mention the brace. */
+    @Test
+    void aBraceInANestedBlockCommentIsRejectedByName() {
+        ContextImage image = engine.start();
+        for (String sql : new String[]{"SELECT id /* /* x */ { */ FROM piece", "SELECT id /* /* x */ } */ FROM piece"}) {
+            rejected(() -> engine.select(image, sql, ParamSource.NONE), "JDBC escape syntax is not supported");
+        }
+    }
+
     /** H2 leaves the braces of a comment alone. */
     @Test
     void bracesInCommentsAreAccepted() {
