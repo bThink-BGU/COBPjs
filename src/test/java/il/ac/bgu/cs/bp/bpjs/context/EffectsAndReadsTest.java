@@ -1,5 +1,6 @@
 package il.ac.bgu.cs.bp.bpjs.context;
 
+import il.ac.bgu.cs.bp.bpjs.analysis.ExecutionTrace;
 import il.ac.bgu.cs.bp.bpjs.analysis.VerificationResult;
 import il.ac.bgu.cs.bp.bpjs.analysis.violations.DetectedSafetyViolation;
 import il.ac.bgu.cs.bp.bpjs.analysis.violations.Violation;
@@ -502,6 +503,186 @@ class EffectsAndReadsTest {
         assertTrue(violationOf(bthread("bt",
                 "bp.store.remove('COBP.context')",
                 "sync({request: Event('x')})")).contains("COBP.context"));
+    }
+
+    private static final String RESERVED = "B-threads may not write the store key COBP.context";
+
+    private static final String ENTER_R1 = "sync({request: Event('enter', {room: 'r1'})})";
+
+    /** The ids of the occupied rooms in the context of a snapshot. */
+    private static List<Object> occupied(BProgram bprog, BProgramSyncSnapshot snapshot) {
+        ContextImage image = (ContextImage) snapshot.getDataStore().get(ContextBProgram.STORE_KEY);
+        return ContextBProgram.engineOf(bprog)
+                .select(image, "SELECT id FROM room WHERE occupied ORDER BY id", ParamSource.NONE).rows().stream()
+                .map(row -> row[0])
+                .collect(Collectors.toList());
+    }
+
+    private static List<String> names(List<BEvent> events) {
+        return events.stream().map(BEvent::getName).collect(Collectors.toList());
+    }
+
+    /**
+     * Two verifications of a program with DAL find the refusal of a write of the reserved key, on the way out of
+     * the state the trace leads to. The initial state is counted once it is reached, and the step that fails
+     * leads to no state and is no edge: 1 state and no edge after a trace of one event, and nothing at all if
+     * the write is there before the first event. The context of the states of the trace is the initial one,
+     * unless an effect of the trace changed it.
+     */
+    private static void assertVerificationRefuses(List<String> trace, List<Object> occupiedAtTheEnd,
+            String... behaviour) {
+        for (int i = 0; i < 2; i++) {
+            BProgram bprog = program(DAL, String.join("\n", behaviour));
+
+            VerificationResult result = verify(bprog);
+
+            assertTrue(result.isViolationFound(), "a violation was expected");
+            Violation violation = result.getViolation().orElseThrow();
+            assertTrue(violation.describe().contains(RESERVED), violation::describe);
+            List<ExecutionTrace.Entry> nodes = violation.getCounterExampleTrace().getNodes();
+            assertEquals(trace, nodes.stream()
+                    .flatMap(node -> node.getEvent().stream())
+                    .map(BEvent::getName)
+                    .collect(Collectors.toList()));
+            assertEquals(trace.size(), result.getScannedStatesCount(), "states");
+            assertEquals(0, result.getScannedEdgesCount(), "edges");
+            if (!trace.isEmpty()) {
+                // the last state of the trace: the one after it was never made
+                BProgramSyncSnapshot last = nodes.get(trace.size() - 1).getState();
+                assertEquals(occupiedAtTheEnd, occupied(bprog, last));
+            }
+        }
+    }
+
+    /** The run selects the events of the trace, and then reports the refusal. No effect is applied after it. */
+    private static void assertRunRefuses(List<String> trace, List<Object> occupiedAtTheEnd, String... behaviour) {
+        BProgram bprog = program(DAL, String.join("\n", behaviour));
+        TestSupport.SnapshotRecorder recorder = bprog.setEventSelectionStrategy(new TestSupport.SnapshotRecorder());
+        List<BEvent> events = new ArrayList<>();
+
+        Exception error = TestSupport.runToError(bprog, events);
+
+        assertTrue(error.getMessage().contains(RESERVED), error::getMessage);
+        assertEquals(trace, names(events));
+        // the state the last event was selected in, which no state follows
+        BProgramSyncSnapshot last = recorder.snapshots().get(recorder.snapshots().size() - 1);
+        assertEquals(occupiedAtTheEnd, occupied(bprog, last));
+        // the initial image, and the one of an effect that was applied before the write, if there was one
+        assertEquals(occupiedAtTheEnd.isEmpty() ? 1 : 2, ContextBProgram.engineOf(bprog).imageCount(),
+                "an effect made another image");
+    }
+
+    @Test
+    void aWriteOfTheReservedKeyIsReportedWhenTheNextEventIsSelected() {
+        String writer = bthread("w",
+                "sync({request: Event('a')})",
+                "bp.store.put('COBP.context', 1)",
+                ENTER_R1);
+
+        // the run reports it once enter is selected, before the effect of enter
+        assertRunRefuses(List.of("a", "enter"), List.of(), writer);
+        // verification reports it already when it reaches the state after a, in which enter is not yet selected
+        assertVerificationRefuses(List.of("a"), List.of(), writer);
+    }
+
+    @Test
+    void aLiveCopyMayNotWriteTheReservedKey() {
+        String[] behaviour = {
+                "ctx.bthread('copy', 'Occupied', function (room) {",
+                "  bp.store.put('COBP.context', 1)",
+                // its effect would occupy r2
+                "  sync({request: Event('enter', {room: 'r2'})})",
+                "})",
+                bthread("w", ENTER_R1)};
+
+        assertRunRefuses(List.of("enter", "enter"), List.of("r1"), behaviour);
+        assertVerificationRefuses(List.of("enter"), List.of(), behaviour);
+    }
+
+    @Test
+    void clearingTheStoreInALoopIsRefused() {
+        String writer = bthread("w",
+                "bp.store.put('mine', 1)",
+                "sync({request: Event('a')})",
+                "bp.store.keys().forEach(function (k) { bp.store.remove(k) })",
+                ENTER_R1);
+
+        assertRunRefuses(List.of("a", "enter"), List.of(), writer);
+        assertVerificationRefuses(List.of("a"), List.of(), writer);
+    }
+
+    @Test
+    void writingEveryStoreEntryBackToItselfIsRefused() {
+        // the value of the context's key does not change, but it is written
+        String writer = bthread("w",
+                "bp.store.put('mine', 1)",
+                "sync({request: Event('a')})",
+                "bp.store.keys().forEach(function (k) { bp.store.put(k, bp.store.get(k)) })",
+                ENTER_R1);
+
+        assertRunRefuses(List.of("a", "enter"), List.of(), writer);
+        assertVerificationRefuses(List.of("a"), List.of(), writer);
+    }
+
+    /**
+     * When no event is selected after the write, nothing applies it, so a run ends as if there were none. A
+     * verification applies the changes of every state it reaches, and reports it.
+     */
+    @Test
+    void aWriteOfTheReservedKeyThatNoEventFollowsIsDroppedByARunAndRefusedByVerification() {
+        for (String write : List.of("bp.store.put('COBP.context', 1)", "bp.store.remove('COBP.context')")) {
+            // in the last step of the b-thread, and by one that goes on to wait
+            for (String then : List.of("", "sync({waitFor: Event('never')})")) {
+                String writer = bthread("w", ENTER_R1, write, then);
+                BProgram bprog = program(DAL, writer);
+                List<BEvent> events = new ArrayList<>();
+
+                // throws if the run reports anything
+                BProgramSyncSnapshot end = TestSupport.runToLastSnapshot(bprog, events);
+
+                assertEquals(List.of("enter"), names(events), write);
+                assertEquals(List.of("r1"), occupied(bprog, end), write);
+                assertTrue(((StorageConsolidationResult.Success) end.getStoreChanges()).getUpdates()
+                        .containsKey(ContextBProgram.STORE_KEY), "the change is pending");
+                assertEquals(List.of("enter"), run(program(DAL, writer)), write);
+                assertVerificationRefuses(List.of("enter"), List.of(), writer);
+            }
+        }
+    }
+
+    /** The conflict is BPjs's own, and no b-thread is resumed, so the effect of the event is not applied. */
+    @Test
+    void conflictingWritesOfRegularBThreadsAreBPjsStorageConflict() {
+        String[] behaviour = {
+                bthread("x", "bp.store.put('mine', 1)", "sync({waitFor: Event('enter', {room: 'r1'})})"),
+                bthread("y", "bp.store.put('mine', 2)", "sync({waitFor: Event('enter', {room: 'r1'})})"),
+                bthread("z", ENTER_R1)};
+
+        TestSupport.Outcomes outcomes = runAndVerify(DAL, String.join("\n", behaviour));
+
+        outcomes.assertAgree();
+        assertEquals(List.of("enter"), outcomes.runEvents);
+        assertTrue(outcomes.errors.isEmpty(), outcomes.errors::toString);
+        assertEquals(1, outcomes.failedAssertions.size());
+        assertTrue(outcomes.failedAssertions.get(0).getMessage().contains("Storage conflict"));
+        assertTrue(outcomes.failedAssertions.get(0).getMessage().contains("mine"));
+        for (int i = 0; i < 2; i++) {
+            BProgram verified = program(DAL, String.join("\n", behaviour));
+            VerificationResult result = verify(verified);
+            Violation violation = result.getViolation().orElseThrow();
+            assertTrue(violation.describe().contains("Storage conflict"), violation::describe);
+            // the initial state and, over one edge, the state that holds the violation
+            assertEquals(2, result.getScannedStatesCount(), "states");
+            assertEquals(1, result.getScannedEdgesCount(), "edges");
+            violation.getCounterExampleTrace().getNodes()
+                    .forEach(node -> assertEquals(List.of(), occupied(verified, node.getState())));
+        }
+
+        BProgram bprog = program(DAL, String.join("\n", behaviour));
+        TestSupport.SnapshotRecorder recorder = bprog.setEventSelectionStrategy(new TestSupport.SnapshotRecorder());
+        assertThrows(AssertionError.class, () -> run(bprog));
+        assertEquals(List.of(), occupied(bprog, recorder.snapshots().get(0)));
+        assertEquals(1, ContextBProgram.engineOf(bprog).imageCount(), "an effect made another image");
     }
 
     private static final String FORKING = String.join("\n",

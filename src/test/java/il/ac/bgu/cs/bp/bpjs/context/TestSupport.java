@@ -69,8 +69,13 @@ final class TestSupport {
 
     /** Runs a program that is expected to fail, and returns the one error its listener got. */
     static Exception runToError(BProgram bprog) {
+        return runToError(bprog, new ArrayList<>());
+    }
+
+    /** As runToError, and adds the selected events to the list. */
+    static Exception runToError(BProgram bprog, List<BEvent> events) {
         List<Exception> errors = new ArrayList<>();
-        run(bprog, new ArrayList<>(), errors, new ArrayList<>());
+        run(bprog, events, errors, new ArrayList<>());
         if (errors.size() != 1) {
             throw new AssertionError("One error was expected, but got " + errors);
         }
