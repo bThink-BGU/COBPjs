@@ -1,6 +1,7 @@
 package il.ac.bgu.cs.bp.bpjs.context;
 
 import il.ac.bgu.cs.bp.bpjs.analysis.VerificationResult;
+import il.ac.bgu.cs.bp.bpjs.analysis.violations.JsErrorViolation;
 import il.ac.bgu.cs.bp.bpjs.analysis.violations.Violation;
 import il.ac.bgu.cs.bp.bpjs.exceptions.BPjsRuntimeException;
 import il.ac.bgu.cs.bp.bpjs.execution.BProgramRunner;
@@ -272,6 +273,67 @@ public class StartAndStepTest {
         outcomes.assertAgree();
         assertFalse(outcomes.verification.isViolationFound());
         assertEquals(List.of("move", "before h=null", "after h=7 r2 true"), outcomes.runEvents);
+    }
+
+    @Test
+    void aJavaScriptErrorInTheHandlerOfAnEndedLiveCopyIsReported() {
+        // a TypeError, and a read of a column of the copy's seed, whose result left
+        String[][] failing = {
+                {"var o = null; o.x()", "TypeError: Cannot call method \"x\" of null"},
+                {"room.occupied", "The result [r1] of query 'Occupied' is no longer in the context"}};
+        for (String[] failure : failing) {
+            String[] sources = {DAL,
+                    cbt("const id = room.id",
+                            "bp.setInterruptHandler(function () { " + failure[0] + "; record('after the error') })",
+                            "record('copy ' + id)",
+                            "sync({waitFor: Event('never')})"),
+                    bthread("env", "sync({request: Event('move')})", "sync({request: Event('next')})")};
+
+            List<BEvent> events = new ArrayList<>();
+            Exception error = runToError(program(sources), events);
+
+            assertTrue(error instanceof BPjsRuntimeException, error.toString());
+            assertTrue(error.getMessage().startsWith("JavaScript Error: "), error.getMessage());
+            assertTrue(error.getMessage().contains(failure[1]), error.getMessage());
+            // the step goes on, and so does the run
+            assertEquals(List.of("move", "next"),
+                    events.stream().map(BEvent::getName).collect(Collectors.toList()));
+            assertEquals(List.of("copy r1", "copy r2"), LOG);
+
+            VerificationResult result = verify(program(sources));
+
+            Violation violation = result.getViolation().orElseThrow();
+            assertTrue(violation instanceof JsErrorViolation, violation.describe());
+            assertTrue(violation.describe().contains(failure[1]), violation.describe());
+            LOG.clear();
+        }
+    }
+
+    private static String[] ordinaryHandler(String statement) {
+        return new String[]{DAL,
+                bthread("interrupted",
+                        "bp.setInterruptHandler(function () { " + statement + " })",
+                        "sync({waitFor: Event('never'), interrupt: Event('move')})"),
+                bthread("env", "sync({request: Event('move')})", "sync({request: Event('next')})")};
+    }
+
+    @Test
+    void anOrdinaryInterruptHandlerReportsAJavaScriptErrorAndLosesAFailedAssertion() {
+        List<BEvent> events = new ArrayList<>();
+        String[] erring = ordinaryHandler("var o = null; o.x()");
+
+        Exception error = runToError(program(erring), events);
+        VerificationResult result = verify(program(erring));
+
+        assertTrue(error.getMessage().startsWith("JavaScript Error: TypeError"), error.getMessage());
+        assertEquals(List.of("move", "next"), events.stream().map(BEvent::getName).collect(Collectors.toList()));
+        assertTrue(result.getViolation().orElseThrow() instanceof JsErrorViolation);
+
+        TestSupport.Outcomes outcomes = runAndVerify(ordinaryHandler("bp.ASSERT(false, 'lost')"));
+
+        outcomes.assertAgree();
+        assertFalse(outcomes.verification.isViolationFound());
+        assertEquals(List.of("move", "next"), outcomes.runEvents);
     }
 
     private static final String[] FAILING_ASSERTION = {DAL,

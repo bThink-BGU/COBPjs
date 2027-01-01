@@ -8,7 +8,7 @@ The checks on SQL text exist to catch mistakes: a statement that would keep stat
 
 * Interrupt handlers of live copies that ended with their context can read the context as it is after the effect, and the key columns of their seed.
 * Handlers of ordinary BPjs interrupts (an `interrupt:` in a sync) can read the context too, as it is after the effect of the event that interrupts. Event-set predicates cannot read the context.
-* BPjs does not report every error thrown inside an interrupt handler. A failed `bp.ASSERT` there is lost. A JavaScript error, such as a `TypeError`, does not reach the listeners of a run and is not reported as a violation: `BProgramRunner.run()` and `DfsBProgramVerifier.verify()` throw it.
+* An error thrown in an interrupt handler, such as a `TypeError` or reading a column other than a key column of a seed whose result left the context, ends the handler: a run passes it to the listeners' `error` and goes on, and verification reports a violation. A failed `bp.ASSERT` there is lost: BPjs ignores it.
 
 ## Effects
 
