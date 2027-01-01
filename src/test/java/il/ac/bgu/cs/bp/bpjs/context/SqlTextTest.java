@@ -104,6 +104,17 @@ class SqlTextTest {
         }
     }
 
+    /** H2 takes a dotless i for an i, since its upper case is I. */
+    @Test
+    void foldsCaseAsH2Does() {
+        assertEquals("FINAL TABLE", SqlText.stateOutsideContext("SELECT v FROM F\u0131NAL TABLE(UPDATE t SET v=77)"));
+        assertEquals("_ROWID_", SqlText.stateOutsideContext("SELECT _ROW\u0131D_ FROM t"));
+        assertEquals("_ROWID_", SqlText.stateOutsideContext("SELECT \"_ROW\u0131D_\" FROM t"));
+        assertEquals("INSERT", SqlText.firstKeyword("\u0131nsert INTO t VALUES (1)"));
+        assertTrue(SqlText.identifiers("SELECT * FROM p\u0131ece").contains("piece"));
+        assertTrue(SqlText.identifiers("SELECT * FROM \"P\u0131ece\"").contains("piece"));
+    }
+
     @Test
     void detectsOrderBy() {
         assertTrue(SqlText.hasOrderBy("select * from t order  by a"));

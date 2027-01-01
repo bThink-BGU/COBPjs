@@ -809,12 +809,13 @@ public final class ContextEngine implements AutoCloseable {
     private Set<String> tablesReadBy(String sql) {
         Set<String> identifiers = SqlText.identifiers(sql);
         // what a view reads is not in the text, and Unicode-escaped names are not decoded
-        if (!Collections.disjoint(identifiers, db.viewNames()) || sql.toUpperCase(Locale.ROOT).contains("U&\"")) {
+        if (db.viewNames().stream().anyMatch(view -> identifiers.contains(SqlText.foldName(view)))
+                || sql.toUpperCase(Locale.ENGLISH).contains("U&\"")) {
             return db.tableNames();
         }
-        Set<String> tables = new LinkedHashSet<>(identifiers);
-        tables.retainAll(db.tableNames());
-        return tables;
+        return db.tableNames().stream()
+                .filter(table -> identifiers.contains(SqlText.foldName(table)))
+                .collect(Collectors.toCollection(LinkedHashSet::new));
     }
 
     /** Runs the query on what the database holds. */

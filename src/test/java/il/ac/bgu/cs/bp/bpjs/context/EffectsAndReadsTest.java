@@ -1194,6 +1194,26 @@ class EffectsAndReadsTest {
     }
 
     @Test
+    void aDeltaTableWrittenWithADotlessIIsRejected() {
+        assertMisuseIsAViolation("ctx.runQuery('SELECT id FROM F\u0131NAL TABLE(UPDATE room SET occupied = TRUE)')",
+                "FINAL TABLE");
+        assertMisuseIsAViolation("ctx.runQuery('SELECT _ROW\u0131D_ FROM room')", "_ROWID_");
+    }
+
+    /** The query reads the table although it spells the name as only H2's folding of case matches. */
+    @Test
+    void aBoundQueryThatSpellsItsTableWithADotlessIIsReRun() {
+        assertEquals(List.of("drop", "n=0"), run(program(
+                "ctx.schema(`CREATE TABLE piece(id INT PRIMARY KEY)`)",
+                "ctx.populate('piece', [{id: 1}])",
+                "ctx.query('Pieces', `SELECT * FROM p\u0131ece`)",
+                "ctx.effect('drop', `DELETE FROM piece`)",
+                "ctx.bthread('piece', 'Pieces', function (p) { sync({request: Event('alive'), block: Event('alive')}) })",
+                bthread("bt", "sync({request: Event('drop')})",
+                        "sync({request: Event('n=' + ctx.runQuery('Pieces').length)})"))));
+    }
+
+    @Test
     void installingTwiceIsRejected() {
         BProgram bprog = program(DAL);
 

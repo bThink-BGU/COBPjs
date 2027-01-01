@@ -35,7 +35,8 @@ final class SqlText {
     private static final String SPACE = "[\\s\\p{Z}\\x1C-\\x1F]";
 
     private static final Pattern DELTA_TABLE = Pattern.compile(
-            "(?<!\\p{javaJavaIdentifierPart})(final|new|old)" + SPACE + "+table" + SPACE + "*\\(", Pattern.CASE_INSENSITIVE);
+            "(?<!\\p{javaJavaIdentifierPart})(final|new|old)" + SPACE + "+table" + SPACE + "*\\(",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
 
     /** The leading words of the statements that may define a schema. */
     private static final Pattern SCHEMA_STATEMENT = Pattern.compile("(CREATE (OR REPLACE )?((CACHED|MEMORY) )?TABLE"
@@ -182,7 +183,7 @@ final class SqlText {
     /** The first word of the statement in upper case, or {@code ""} if there is none. */
     static String firstKeyword(String statement) {
         List<String> words = codeWords(statement);
-        return words.isEmpty() ? "" : words.get(0).toUpperCase(Locale.ROOT);
+        return words.isEmpty() ? "" : upper(words.get(0));
     }
 
     /** Whether a CREATE or ALTER statement is of a kind and form that may define a schema. */
@@ -219,19 +220,29 @@ final class SqlText {
 
     private static List<String> upperCaseWords(String statement) {
         return codeWords(statement).stream()
-                .map(word -> word.toUpperCase(Locale.ROOT))
+                .map(SqlText::upper)
                 .collect(Collectors.toList());
     }
-    /** All identifier tokens (keywords included, quoted identifiers included), in lower case. */
+    /** The upper case of a word as H2 has it, which it compares keywords and names by: a dotless i gives I. */
+    private static String upper(String word) {
+        return word.toUpperCase(Locale.ENGLISH);
+    }
+
+    /** The one spelling of all names that H2 takes for the same, in lower case. */
+    static String foldName(String name) {
+        return upper(name).toLowerCase(Locale.ROOT);
+    }
+
+    /** All identifier tokens (keywords included, quoted identifiers included), as {@link #foldName} gives them. */
     static Set<String> identifiers(String sql) {
         Set<String> result = new LinkedHashSet<>();
         for (Segment segment : segments(sql)) {
             if (segment.kind == Kind.CODE) {
                 for (String word : codeWords(sql.substring(segment.start, segment.end))) {
-                    result.add(word.toLowerCase(Locale.ROOT));
+                    result.add(foldName(word));
                 }
             } else if (segment.kind == Kind.QUOTED) {
-                result.add(unquoted(sql, segment).toLowerCase(Locale.ROOT));
+                result.add(foldName(unquoted(sql, segment)));
             }
         }
         return result;
@@ -266,7 +277,7 @@ final class SqlText {
         for (Segment segment : segments(sql)) {
             if (segment.kind == Kind.CODE) {
                 code.append(sql, segment.start, segment.end);
-            } else if (segment.kind == Kind.QUOTED && unquoted(sql, segment).equalsIgnoreCase("_rowid_")) {
+            } else if (segment.kind == Kind.QUOTED && upper(unquoted(sql, segment)).equals("_ROWID_")) {
                 return "_ROWID_";
             } else {
                 // what is in a literal or a comment is not used, and a comment separates words
@@ -277,11 +288,11 @@ final class SqlText {
         if (variable >= 0) {
             return "the session variable @" + code.substring(variable + 1, wordEnd(code.toString(), variable + 1));
         }
-        if (codeWords(code.toString()).stream().anyMatch("_ROWID_"::equalsIgnoreCase)) {
+        if (codeWords(code.toString()).stream().anyMatch(word -> upper(word).equals("_ROWID_"))) {
             return "_ROWID_";
         }
         Matcher delta = DELTA_TABLE.matcher(code);
-        return delta.find() ? delta.group(1).toUpperCase(Locale.ROOT) + " TABLE" : null;
+        return delta.find() ? upper(delta.group(1)) + " TABLE" : null;
     }
 
     /** The name a quoted identifier segment stands for. */
@@ -298,7 +309,7 @@ final class SqlText {
     static boolean hasOrderBy(String sql) {
         List<String> words = codeWords(sql);
         for (int i = 1; i < words.size(); i++) {
-            if (words.get(i - 1).equalsIgnoreCase("order") && words.get(i).equalsIgnoreCase("by")) {
+            if (upper(words.get(i - 1)).equals("ORDER") && upper(words.get(i)).equals("BY")) {
                 return true;
             }
         }
