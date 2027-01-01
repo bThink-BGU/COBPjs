@@ -323,6 +323,13 @@ now harmless.
 
 ## 6. Changes to BPjs
 
+> Note (2027-01-01): the hook described in this section was replaced. Effects are
+> applied, live copies ended and new ones started in the event step of BPjs's
+> `StorageModificationStrategy` (`eventSelected(event, snapshot, bthreads)`),
+> implemented by `ContextStorageStrategy`. This also supersedes what the note of
+> 2027-01-01 (2) at the end says about the hook remaining. The rest of the design
+> is unchanged.
+
 One general extension point, on a new branch of the BPjs repository.
 
 ``java
