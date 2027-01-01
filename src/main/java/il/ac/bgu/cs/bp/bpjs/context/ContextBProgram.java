@@ -58,9 +58,10 @@ public class ContextBProgram extends ResourceBProgram implements AutoCloseable {
     /**
      * Attaches the context layer to any b-program that has not been set up yet.
      * <p>
-     * The context sets a storage modification strategy, which applies the effects and keeps b-threads from
-     * writing the store key {@value #STORE_KEY}. So a b-program that already has a strategy of its own is
-     * refused, and on a plain {@link BProgram} the strategy must not be replaced afterwards.
+     * The context sets a storage modification strategy, which applies the effects, keeps the live copies and
+     * keeps b-threads from writing the store key {@value #STORE_KEY}. So a b-program that already has a strategy
+     * of its own is refused, and on a plain {@link BProgram} the strategy must not be replaced afterwards. The
+     * context starts when the setup has run the program's sources, including those appended before the setup.
      *
      * @param addLibrarySources whether to prepend {@code base.js} and {@code context.js}; false if the program's
      *                          sources include them.
@@ -81,17 +82,17 @@ public class ContextBProgram extends ResourceBProgram implements AutoCloseable {
                     + " store key");
         }
         ContextEngine engine = new ContextEngine();
-        ContextJsProxy proxy = new ContextJsProxy(engine);
+        ContextStorageStrategy strategy = new ContextStorageStrategy(engine);
+        ContextJsProxy proxy = new ContextJsProxy(engine, bprog, strategy);
         PROXIES.put(bprog, proxy);
-        EffectStep step = new EffectStep();
-        bprog.setSyncSnapshotHook(new ContextHook(engine, step));
-        ContextStorageStrategy strategy = new ContextStorageStrategy(engine, step);
         STRATEGIES.put(bprog, strategy);
         bprog.setStorageModificationStrategy(strategy);
         bprog.putInGlobalScope("ctx_proxy", proxy);
         if (addLibrarySources) {
             LIBRARIES.forEach(library -> bprog.prependSource(source(library)));
         }
+        // the start is appended during the setup, so that it runs after the sources appended until then
+        bprog.prependSource("ctx_proxy.startAfterSources()");
         return engine;
     }
 

@@ -17,7 +17,6 @@ import il.ac.bgu.cs.bp.bpjs.model.StorageModificationStrategy;
 import il.ac.bgu.cs.bp.bpjs.model.StringBProgram;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.function.Executable;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -285,7 +284,7 @@ class EffectsAndReadsTest {
         assertRunsAndVerifies(List.of("enter", "mine=1 n=1", "leaveAll", "mine=2 n=0"), 5, 4,
                 "ctx.effect('leaveAll', function (db) {",
                 "  const refused = function (call) {",
-                "    try { call() } catch (e) { return String(e.message).includes('bp.store is not available') }",
+                "    try { call() } catch (e) { return String(e.message).includes('bp.store is not accessible') }",
                 "    return false",
                 "  }",
                 "  bp.ASSERT(refused(function () { bp.store.get('mine') }), 'read')",
@@ -375,25 +374,25 @@ class EffectsAndReadsTest {
     @Test
     void readingTheStoreInAnEffectFailsTheRun() {
         assertRunFailsLeavingContextUnchanged(storeEffect("bp.store.get('x')"), "store",
-                "Effect of event 'store' failed", "bp.store is not available");
+                "Effect of event 'store' failed", "bp.store is not accessible during a storage strategy's event step");
     }
 
     @Test
     void readingTheStoreInAnEffectIsAViolation() {
         assertViolationLeavingContextUnchanged(storeEffect("bp.store.get('x')"), "store",
-                "Effect of event 'store' failed", "bp.store is not available");
+                "Effect of event 'store' failed", "bp.store is not accessible during a storage strategy's event step");
     }
 
     @Test
     void writingTheStoreInAnEffectFailsTheRun() {
         assertRunFailsLeavingContextUnchanged(storeEffect("bp.store.put('x', 1)"), "store",
-                "Effect of event 'store' failed", "bp.store is not available");
+                "Effect of event 'store' failed", "bp.store is not accessible during a storage strategy's event step");
     }
 
     @Test
     void writingTheStoreInAnEffectIsAViolation() {
         assertViolationLeavingContextUnchanged(storeEffect("bp.store.put('x', 1)"), "store",
-                "Effect of event 'store' failed", "bp.store is not available");
+                "Effect of event 'store' failed", "bp.store is not accessible during a storage strategy's event step");
     }
 
     private static BProgram keptDb(String call) {
@@ -1537,7 +1536,6 @@ class EffectsAndReadsTest {
 
         assertTrue(e.getMessage().contains("StorageModificationStrategy"), e.getMessage());
         assertSame(own, bprog.getStorageModificationStrategy());
-        assertFalse(bprog.getSyncSnapshotHook().isPresent());
     }
 
     @Test
@@ -1728,7 +1726,7 @@ class EffectsAndReadsTest {
     }
 
     @Test
-    void anInterruptHandlerRunsAfterTheEffectAndCannotReadTheContext() {
+    void anInterruptHandlerRunsAfterTheEffectAndReadsTheContextAfterIt() {
         // The handler queues an external event that says what the effect had done, and what a read gave.
         TestSupport.Outcomes outcomes = runAndVerify(DAL,
                 "const applied = new java.util.concurrent.atomic.AtomicBoolean()",
@@ -1738,10 +1736,7 @@ class EffectsAndReadsTest {
                 "})",
                 bthread("interrupted",
                         "bp.setInterruptHandler(function () {",
-                        "  let seen",
-                        "  try { seen = 'n=' + ctx.runQuery('Occupied').length } catch (e) {",
-                        "    seen = String(e.message).includes('read only from a b-thread or an effect') ? 'refused' : e",
-                        "  }",
+                        "  const seen = 'n=' + ctx.runQuery('Occupied').length",
                         "  bp.enqueueExternalEvent(bp.Event('handler: applied=' + applied.get() + ' ' + seen))",
                         "})",
                         "sync({waitFor: Event('never'), interrupt: Event('go')})"),
@@ -1749,7 +1744,7 @@ class EffectsAndReadsTest {
 
         outcomes.assertAgree();
         assertFalse(outcomes.verification.isViolationFound());
-        assertEquals(List.of("go", "handler: applied=true refused"), outcomes.runEvents);
+        assertEquals(List.of("go", "handler: applied=true n=2"), outcomes.runEvents);
     }
 
     private static final String UNCHANGING = String.join("\n",
@@ -1771,7 +1766,8 @@ class EffectsAndReadsTest {
                 recorder.snapshots().get(1).getDataStore().get(ContextBProgram.STORE_KEY));
         BEvent vacate = before.getBThreadSnapshots().iterator().next().getSyncStatement().getRequest()
                 .iterator().next();
-        assertTrue(bprog.getStorageModificationStrategy().eventSelected(vacate, before).getUpdates().isEmpty());
+        assertTrue(bprog.getStorageModificationStrategy()
+                .eventSelected(vacate, before, before.getBThreadSnapshots()).getUpdates().isEmpty());
     }
 
     @Test
@@ -1789,29 +1785,5 @@ class EffectsAndReadsTest {
         assertEquals(3, result.getScannedStatesCount(), "states");
         assertNotNull(images.get(0));
         images.forEach(image -> assertSame(images.get(0), image));
-    }
-
-    @Test
-    void theHookRefusesAnEventWhoseStrategyStepDidNotRun() {
-        EffectStep step = new EffectStep();
-        BEvent event = new BEvent("go");
-
-        try (ContextEngine engine = new ContextEngine()) {
-            ContextHook hook = new ContextHook(engine, step);
-
-            assertDidNotRun(() -> hook.afterEventSelected(event, null));
-            // a step of an equal event is not the step of this one
-            step.set(new EffectStep.Outcome(new BEvent("go"), null, null, null));
-            assertDidNotRun(() -> hook.afterEventSelected(event, null));
-            // and an outcome is taken once; with no change of the context, the hook does not use its HookContext
-            step.set(new EffectStep.Outcome(event, null, null, null));
-            hook.afterEventSelected(event, null);
-            assertDidNotRun(() -> hook.afterEventSelected(event, null));
-        }
-    }
-
-    private static void assertDidNotRun(Executable hookCall) {
-        IllegalStateException e = assertThrows(IllegalStateException.class, hookCall);
-        assertTrue(e.getMessage().contains("strategy's step did not run"), e.getMessage());
     }
 }

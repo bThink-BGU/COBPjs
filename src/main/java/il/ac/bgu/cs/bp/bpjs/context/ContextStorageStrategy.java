@@ -1,8 +1,6 @@
 package il.ac.bgu.cs.bp.bpjs.context;
 
-import il.ac.bgu.cs.bp.bpjs.BPjs;
 import il.ac.bgu.cs.bp.bpjs.exceptions.BPjsRuntimeException;
-import il.ac.bgu.cs.bp.bpjs.execution.jsproxy.BProgramJsProxy;
 import il.ac.bgu.cs.bp.bpjs.execution.jsproxy.MapProxy;
 import il.ac.bgu.cs.bp.bpjs.execution.tasks.FailedAssertionException;
 import il.ac.bgu.cs.bp.bpjs.model.BEvent;
@@ -21,20 +19,35 @@ import org.mozilla.javascript.ScriptableObject;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
- * Applies the effect of each selected event to the context image in the store, and rejects b-thread writes to
- * the store key that holds it. {@link ContextHook} keeps the live copies in line with the result.
+ * Applies the effect of each selected event to the context image in the store and keeps a live copy of each
+ * contextual b-thread for every result of its query. Rejects b-thread writes to the store key of the image.
  */
 final class ContextStorageStrategy implements StorageModificationStrategy {
 
-    private final ContextEngine engine;
-    private final EffectStep step;
+    /** BPjs names the fork of a b-thread f, a number, $ and the name of the forking b-thread. */
+    private static final Pattern FORK_PREFIXES = Pattern.compile("^(?:f\\d+\\$)+");
 
-    ContextStorageStrategy(ContextEngine engine, EffectStep step) {
+    private final ContextEngine engine;
+
+    /** Whether the b-program has reached the first synchronization of its b-threads. */
+    private volatile boolean programStarted;
+
+    ContextStorageStrategy(ContextEngine engine) {
         this.engine = engine;
-        this.step = step;
+    }
+
+    /** Puts the first image into the store and starts a live copy for every result it has. */
+    void start(BProgram bprog) {
+        ContextImage image = engine.start();
+        bprog.getStore().put(ContextBProgram.STORE_KEY, image);
+        for (ContextEngine.CbtDef cbt : engine.cbts()) {
+            QueryResult result = engine.results(image, cbt.query);
+            spawn(cbt, result, result.identities(), bprog.getGlobalScope());
+        }
     }
 
     static BPjsRuntimeException reservedKey() {
@@ -42,12 +55,18 @@ final class ContextStorageStrategy implements StorageModificationStrategy {
     }
 
     /**
-     * The modification that stores the image after the event's effect, or none if that image is the stored one.
-     * A failed effect throws and changes nothing; a failed assertion in it is left for the hook to throw.
+     * Applies the event's effect and, if it changed the context, ends and starts live copies; returns the
+     * modification that stores the new image, or none if that image is the stored one. A failed assertion in
+     * the effect is thrown as it is, and any other failure as an error.
      */
     @Override
-    public StorageConsolidationResult.Success eventSelected(BEvent event, BProgramSyncSnapshot bpss) {
-        step.clear();
+    public StorageConsolidationResult.Success eventSelected(BEvent event, BProgramSyncSnapshot bpss,
+            Set<BThreadSyncSnapshot> bthreads) {
+        // setup() alone leaves the b-threads queued in BPjs, and they would start as new ones in this step
+        if (!programStarted) {
+            throw new IllegalStateException("The b-program was not started. A b-program that continues a snapshot"
+                    + " which another b-program wrote must be started first: setup().start(...)");
+        }
         ContextImage stored = (ContextImage) bpss.getDataStore().get(ContextBProgram.STORE_KEY);
         ContextImage before = engine.adopt(stored);
         ContextImage after = before;
@@ -57,22 +76,55 @@ final class ContextStorageStrategy implements StorageModificationStrategy {
             } catch (BPjsRuntimeException e) {
                 // a failed bp.ASSERT is a violation of the program's requirements, not an error in the effect
                 FailedAssertionException failedAssertion = failedAssertionIn(e);
-                if (failedAssertion == null) {
-                    throw e;
+                if (failedAssertion != null) {
+                    throw failedAssertion;
                 }
-                step.set(new EffectStep.Outcome(event, before, before, failedAssertion));
-                return new StorageConsolidationResult.Success(Map.of());
+                throw e;
             }
         }
-        step.set(new EffectStep.Outcome(event, before, after, null));
+        if (after != before) {
+            updateLiveCopies(before, after, bpss, bthreads);
+        }
         return new StorageConsolidationResult.Success(after == stored
                 ? Map.of()
                 : Map.of(ContextBProgram.STORE_KEY, new MapProxy.PutValue<Object>(after)));
     }
 
+    private void updateLiveCopies(ContextImage before, ContextImage after, BProgramSyncSnapshot bpss,
+            Set<BThreadSyncSnapshot> bthreads) {
+        for (ContextEngine.QueryChange change : engine.changes(before, after)) {
+            for (ContextEngine.CbtDef cbt : engine.cbtsOf(change.query)) {
+                if (cbt.endWithContext) {
+                    remove(cbt, change.removed, bthreads);
+                }
+                spawn(cbt, engine.results(after, cbt.query), change.added, globalScope(bpss));
+            }
+        }
+    }
+
+    private static void remove(ContextEngine.CbtDef cbt, List<List<Object>> identities,
+            Set<BThreadSyncSnapshot> bthreads) {
+        Set<String> names = identities.stream()
+                .map(identity -> liveCopyName(cbt.name, identity))
+                .collect(Collectors.toSet());
+        bthreads.removeIf(bthread -> names.contains(FORK_PREFIXES.matcher(bthread.getName()).replaceFirst("")));
+    }
+
+    private static void spawn(ContextEngine.CbtDef cbt, QueryResult result, List<List<Object>> identities,
+            Scriptable globalScope) {
+        String[] keyColumns = result.keyColumns().toArray(String[]::new);
+        for (List<Object> identity : identities) {
+            SeedRow seed = new SeedRow(cbt.query, keyColumns, identity.toArray());
+            seed.attach(globalScope);
+            call(globalScope, "__cobp_spawn__", liveCopyName(cbt.name, identity), cbt.name, seed);
+        }
+    }
+
     @Override
     public StorageConsolidationResult.Success incomingModifications(StorageConsolidationResult.Success modifications,
             BProgramSyncSnapshot bpss, Set<BThreadSyncSnapshot> nextRoundBThreads) {
+        // BPjs calls this at the end of a start, and of every step after it
+        programStarted = true;
         if (modifications.getUpdates().containsKey(ContextBProgram.STORE_KEY)) {
             throw reservedKey();
         }
@@ -89,21 +141,11 @@ final class ContextStorageStrategy implements StorageModificationStrategy {
     }
 
     private ContextImage applyEffect(ContextImage image, BEvent selected, BProgramSyncSnapshot bpss) {
-        BProgram bprog = bpss.getBProgram();
-        try (Context context = BPjs.enterRhinoContext()) {
-            Scriptable globalScope = globalScope(bpss);
-            // refuses bp.store to the effect; restored, as the effect may run another b-program
-            BProgram outer = BProgramJsProxy.setHookedProgram(bprog);
-            try {
-                // seeds in the event data show the image before the effect, which the engine has the results of
-                return ContextAccess.applyingEffectTo(image, () -> engine.applyEffect(image, selected.getName(),
-                        ContextJsProxy.params(selected.getData()),
-                        session -> ContextAccess.duringEffect(session,
-                                () -> callJs(session, selected, globalScope))));
-            } finally {
-                BProgramJsProxy.setHookedProgram(outer);
-            }
-        }
+        Scriptable globalScope = globalScope(bpss);
+        // seeds in the event data show the image before the effect, which the engine has the results of
+        return ContextAccess.applyingEffectTo(image, () -> engine.applyEffect(image, selected.getName(),
+                ContextJsProxy.params(selected.getData()),
+                session -> ContextAccess.duringEffect(session, () -> callJs(session, selected, globalScope))));
     }
 
     /** The global scope of the b-threads, which for copied b-threads is not the program's. */

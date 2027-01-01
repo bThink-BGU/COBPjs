@@ -21,7 +21,7 @@
         <dependency>
             <groupId>com.github.bthink-bgu</groupId>
             <artifactId>BPjs</artifactId>
-            <version>0.15.0-cobp-hook</version>
+            <version>0.15.0-cobp-step</version>
         </dependency>
 
         <dependency>

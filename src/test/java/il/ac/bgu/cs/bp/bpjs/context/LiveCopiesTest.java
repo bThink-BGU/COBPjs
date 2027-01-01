@@ -285,11 +285,11 @@ class LiveCopiesTest {
     }
 
     @Test
-    void anInterruptedBThreadCannotReadTheContextInItsHandler() {
+    void anInterruptedBThreadReadsTheContextAfterTheEffectInItsHandler() {
         BProgram bprog = withDal(
                 bthread("victim",
                         "bp.setInterruptHandler(function () {",
-                        "    try { ctx.runQuery('Occupied') } catch (e) { seen.add(String(e)) }",
+                        "    seen.add('occupied ' + ctx.runQuery('Occupied').length)",
                         "})",
                         "sync({waitFor: Event('never'), interrupt: named('leave')})"),
                 bthread("env", LEAVE_R1));
@@ -298,8 +298,7 @@ class LiveCopiesTest {
 
         run(bprog);
 
-        assertEquals(1, seen.size());
-        assertTrue(seen.get(0).contains("only from a b-thread or an effect"), seen.get(0));
+        assertEquals(List.of("occupied 0"), seen);
     }
 
     // --- when results come and go

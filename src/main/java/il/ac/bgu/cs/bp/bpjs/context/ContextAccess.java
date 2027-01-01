@@ -11,9 +11,6 @@ final class ContextAccess {
 
     private static final ThreadLocal<ContextEngine.EffectSession> EFFECT_SESSION = new ThreadLocal<>();
 
-    /** The image after the effect, while the hook removes live copies on this thread. */
-    private static final ThreadLocal<ContextImage> REMOVAL_IMAGE = new ThreadLocal<>();
-
     /** The image an effect is applied to, while it is applied on this thread. */
     private static final ThreadLocal<ContextImage> EFFECT_IMAGE = new ThreadLocal<>();
 
@@ -21,17 +18,13 @@ final class ContextAccess {
     }
 
     /**
-     * The image in the store of the b-thread running on this thread. In the interrupt handler of a live copy
-     * whose result left the context, it is the image the result is no longer in. While an effect is applied,
-     * it is the image before the effect, which is what a seed shows then. During an effect, ctx.runQuery does
-     * not read it: in a function effect it reads the effect's session, and in an SQL effect it is refused.
+     * The image in the store of the b-thread or interrupt handler running on this thread; a handler's store has
+     * the image after the event's effect. While an effect is applied, it is the image before the effect, which is
+     * what a seed shows then. During an effect, ctx.runQuery does not read it: in a function effect it reads the
+     * effect's session, and in an SQL effect it is refused.
      */
     @SuppressWarnings("unchecked")
     static ContextImage currentImage() {
-        ContextImage removal = REMOVAL_IMAGE.get();
-        if (removal != null) {
-            return removal;
-        }
         ContextImage beforeEffect = EFFECT_IMAGE.get();
         if (beforeEffect != null) {
             return beforeEffect;
@@ -59,8 +52,7 @@ final class ContextAccess {
 
     /** Whether currentImage() would give an image. */
     static boolean hasImage() {
-        return REMOVAL_IMAGE.get() != null || EFFECT_IMAGE.get() != null
-                || BProgramJsProxy.getCurrentChanges() != null;
+        return EFFECT_IMAGE.get() != null || BProgramJsProxy.getCurrentChanges() != null;
     }
 
     /** Applies an effect to an image; see {@link #currentImage()}. */
@@ -70,21 +62,6 @@ final class ContextAccess {
             return effect.get();
         } finally {
             EFFECT_IMAGE.remove();
-        }
-    }
-
-    /** Removes live copies, whose interrupt handlers then read the given image. */
-    static void duringRemovals(ContextImage image, Runnable removals) {
-        ContextImage previous = REMOVAL_IMAGE.get();
-        REMOVAL_IMAGE.set(image);
-        try {
-            removals.run();
-        } finally {
-            if (previous == null) {
-                REMOVAL_IMAGE.remove();
-            } else {
-                REMOVAL_IMAGE.set(previous);
-            }
         }
     }
 

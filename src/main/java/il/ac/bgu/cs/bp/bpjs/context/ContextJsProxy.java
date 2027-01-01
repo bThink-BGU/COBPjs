@@ -1,6 +1,7 @@
 package il.ac.bgu.cs.bp.bpjs.context;
 
 import il.ac.bgu.cs.bp.bpjs.exceptions.BPjsRuntimeException;
+import il.ac.bgu.cs.bp.bpjs.model.BProgram;
 import org.mozilla.javascript.Context;
 import org.mozilla.javascript.Function;
 import org.mozilla.javascript.NativeArray;
@@ -10,6 +11,7 @@ import org.mozilla.javascript.Scriptable;
 import org.mozilla.javascript.ScriptableObject;
 import org.mozilla.javascript.Wrapper;
 
+import java.lang.ref.WeakReference;
 import java.util.AbstractList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -22,8 +24,33 @@ public final class ContextJsProxy {
 
     final ContextEngine engine;
 
-    ContextJsProxy(ContextEngine engine) {
+    /** Weak, as the proxies are the values of a map that is keyed by b-program. */
+    private final WeakReference<BProgram> bprog;
+
+    private final ContextStorageStrategy strategy;
+
+    ContextJsProxy(ContextEngine engine, BProgram bprog, ContextStorageStrategy strategy) {
         this.engine = engine;
+        this.bprog = new WeakReference<>(bprog);
+        this.strategy = strategy;
+    }
+
+    /** Appends the call of {@link #start} to the program, after all the sources it has at setup. */
+    public void startAfterSources() {
+        checkNotStarted();
+        bprog.get().appendSource("ctx_proxy.start()");
+    }
+
+    /** Starts the context, once: the program's sources are done, and no b-thread has run. */
+    public void start() {
+        checkNotStarted();
+        strategy.start(bprog.get());
+    }
+
+    private void checkNotStarted() {
+        if (engine.isStarted()) {
+            throw new BPjsRuntimeException("The context was already started; COBPjs starts it");
+        }
     }
 
     public void schema(String sql) {

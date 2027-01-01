@@ -8,7 +8,7 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * A contextual b-program of exactly the given resources. It does not add the libraries itself, so the resources
+ * A contextual b-program of the given resources. It does not add the libraries itself, so the resources
  * start with {@code base.js} and {@code context.js}, or with copies of them that a debugger can stop in.
  */
 public class DebugableContextBProgram extends ResourceBProgram implements AutoCloseable {
