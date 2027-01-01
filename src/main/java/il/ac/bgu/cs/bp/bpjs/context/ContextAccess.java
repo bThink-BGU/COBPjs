@@ -31,7 +31,7 @@ final class ContextAccess {
         }
         MapProxy<String, Object> store = BProgramJsProxy.getCurrentChanges();
         if (store == null) {
-            throw new BPjsRuntimeException("The context can be read only from a b-thread or an effect");
+            throw new BPjsRuntimeException("The context can be read only from a b-thread, an interrupt handler or an effect");
         }
         Object image = store.get(ContextBProgram.STORE_KEY);
         if (!(image instanceof ContextImage)) {

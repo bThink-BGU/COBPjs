@@ -14,7 +14,7 @@ The library gives a program the object `ctx`, and gives function effects the obj
 
 * A definition that fails (bad SQL, a table without a primary key, a duplicate name, an argument of the wrong type, ...) throws an error and leaves no trace: nothing is defined under that name and the context is as it was before the call. A caught error has no further effect, and the program starts without that definition; an error that is not caught stops the program, like any error in top-level code.
 * An error in an effect that the effect does not catch leaves the context unchanged. The run reports an error and verification reports a violation. See [Effects](#effects).
-* `ctx.runQuery` at the top level fails with `The context can be read only from a b-thread or an effect`.
+* `ctx.runQuery` at the top level fails with `The context can be read only from a b-thread, an interrupt handler or an effect`.
 
 ## Definitions
 

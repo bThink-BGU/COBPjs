@@ -1195,7 +1195,7 @@ class EffectsAndReadsTest {
 
         BPjsRuntimeException e = assertThrows(BPjsRuntimeException.class, bprog::setup);
 
-        assertTrue(e.getMessage().contains("b-thread or an effect"), e.getMessage());
+        assertTrue(e.getMessage().contains("only from a b-thread, an interrupt handler or an effect"), e.getMessage());
     }
 
     @Test

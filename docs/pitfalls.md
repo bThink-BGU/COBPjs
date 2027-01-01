@@ -8,7 +8,11 @@ The checks on SQL text exist to catch mistakes: a statement that would keep stat
 
 * Interrupt handlers of live copies that ended with their context can read the context as it is after the effect, and the key columns of their seed.
 * Handlers of ordinary BPjs interrupts (an `interrupt:` in a sync) can read the context too, as it is after the effect of the event that interrupts. Event-set predicates cannot read the context.
-* An error thrown in an interrupt handler, such as a `TypeError` or reading a column other than a key column of a seed whose result left the context, ends the handler: a run passes it to the listeners' `error` and goes on, and verification reports a violation. A failed `bp.ASSERT` there is lost: BPjs ignores it.
+* An error thrown in an interrupt handler ends the handler. A JavaScript error (such as a `TypeError`, a `throw`, or reading a column other than a key column of a seed whose result left the context) and a BPjs error (such as calling `bp.sync` there, or reading a query that is not defined) are reported: a run passes them to the listeners' `error` and goes on, and verification reports a violation. BPjs drops a Java exception thrown by Java code that the handler calls, and a failed `bp.ASSERT`: neither a run nor verification reports them.
+
+## The start
+
+* The context starts when the setup has run the program's sources. A `BProgram` subclass that appends a source inside `setupProgramScope` cannot use the defining calls of `ctx` in it: the context has started by then.
 
 ## Effects
 

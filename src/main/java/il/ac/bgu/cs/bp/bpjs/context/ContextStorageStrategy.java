@@ -123,12 +123,20 @@ final class ContextStorageStrategy implements StorageModificationStrategy {
     @Override
     public StorageConsolidationResult.Success incomingModifications(StorageConsolidationResult.Success modifications,
             BProgramSyncSnapshot bpss, Set<BThreadSyncSnapshot> nextRoundBThreads) {
-        // BPjs calls this at the end of a start, and of every step after it
+        // BPjs calls this or resolve at the end of a start, and of every step after it
         programStarted = true;
         if (modifications.getUpdates().containsKey(ContextBProgram.STORE_KEY)) {
             throw reservedKey();
         }
         return modifications;
+    }
+
+    /** Called instead of {@link #incomingModifications} if the b-threads' writes conflict; leaves the conflict. */
+    @Override
+    public StorageConsolidationResult resolve(StorageConsolidationResult.Conflict conflict,
+            BProgramSyncSnapshot bpss, Set<BThreadSyncSnapshot> nextRoundBThreads) {
+        programStarted = true;
+        return conflict;
     }
 
     private static FailedAssertionException failedAssertionIn(Throwable error) {

@@ -11,13 +11,18 @@ import il.ac.bgu.cs.bp.bpjs.model.BProgram;
 import il.ac.bgu.cs.bp.bpjs.model.BProgramSyncSnapshot;
 import il.ac.bgu.cs.bp.bpjs.model.BThreadSyncSnapshot;
 import il.ac.bgu.cs.bp.bpjs.model.SafetyViolationTag;
+import il.ac.bgu.cs.bp.bpjs.model.StorageConflictViolation;
+import il.ac.bgu.cs.bp.bpjs.model.StringBProgram;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mozilla.javascript.Scriptable;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.stream.Collectors;
 
 import static il.ac.bgu.cs.bp.bpjs.context.TestSupport.program;
@@ -25,6 +30,7 @@ import static il.ac.bgu.cs.bp.bpjs.context.TestSupport.run;
 import static il.ac.bgu.cs.bp.bpjs.context.TestSupport.runAndVerify;
 import static il.ac.bgu.cs.bp.bpjs.context.TestSupport.runToError;
 import static il.ac.bgu.cs.bp.bpjs.context.TestSupport.verify;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -309,31 +315,93 @@ public class StartAndStepTest {
         }
     }
 
-    private static String[] ordinaryHandler(String statement) {
+    /** A program whose event move runs the statement in an interrupt handler, of either kind. */
+    private static String[] handler(boolean ofEndedCopy, String statement) {
+        String handler = "bp.setInterruptHandler(function () { " + statement + "; record('after it') })";
         return new String[]{DAL,
-                bthread("interrupted",
-                        "bp.setInterruptHandler(function () { " + statement + " })",
-                        "sync({waitFor: Event('never'), interrupt: Event('move')})"),
+                ofEndedCopy
+                        ? cbt(handler, "sync({waitFor: Event('never')})")
+                        : bthread("interrupted", handler, "sync({waitFor: Event('never'), interrupt: Event('move')})"),
                 bthread("env", "sync({request: Event('move')})", "sync({request: Event('next')})")};
     }
 
     @Test
-    void anOrdinaryInterruptHandlerReportsAJavaScriptErrorAndLosesAFailedAssertion() {
-        List<BEvent> events = new ArrayList<>();
-        String[] erring = ordinaryHandler("var o = null; o.x()");
+    void anErrorOfJavaScriptOrBPjsInAnInterruptHandlerIsReported() {
+        String[][] reported = {
+                {"var o = null; o.x()", "TypeError: Cannot call method \"x\" of null"},
+                {"throw 'thrown'", "thrown"},
+                {"throw new Error('made')", "made"},
+                {"bp.sync({request: bp.Event('x')})", "Calling bp.sync outside of a b-thread is forbidden"},
+                {"ctx.runQuery('Nope')", "There is no query 'Nope'"}};
+        for (String[] failure : reported) {
+            for (boolean ofEndedCopy : new boolean[]{true, false}) {
+                String[] sources = handler(ofEndedCopy, failure[0]);
+                List<BEvent> events = new ArrayList<>();
 
-        Exception error = runToError(program(erring), events);
-        VerificationResult result = verify(program(erring));
+                Exception error = runToError(program(sources), events);
 
-        assertTrue(error.getMessage().startsWith("JavaScript Error: TypeError"), error.getMessage());
-        assertEquals(List.of("move", "next"), events.stream().map(BEvent::getName).collect(Collectors.toList()));
-        assertTrue(result.getViolation().orElseThrow() instanceof JsErrorViolation);
+                assertTrue(error instanceof BPjsRuntimeException, error.toString());
+                assertTrue(error.getMessage().contains(failure[1]), error.getMessage());
+                // the step goes on, and so does the run
+                assertEquals(List.of("move", "next"),
+                        events.stream().map(BEvent::getName).collect(Collectors.toList()), failure[0]);
+                Violation violation = verify(program(sources)).getViolation().orElseThrow();
+                assertTrue(violation instanceof JsErrorViolation, violation.describe());
+                assertTrue(violation.describe().contains(failure[1]), violation.describe());
+            }
+        }
+        assertEquals(List.of(), LOG);
+    }
 
-        TestSupport.Outcomes outcomes = runAndVerify(ordinaryHandler("bp.ASSERT(false, 'lost')"));
+    @Test
+    void aJavaExceptionOrAFailedAssertionInAnInterruptHandlerIsDropped() {
+        for (String statement : new String[]{"java.lang.Integer.parseInt('x')", "bp.ASSERT(false, 'lost')"}) {
+            for (boolean ofEndedCopy : new boolean[]{true, false}) {
+                TestSupport.Outcomes outcomes = runAndVerify(handler(ofEndedCopy, statement));
 
-        outcomes.assertAgree();
-        assertFalse(outcomes.verification.isViolationFound());
-        assertEquals(List.of("move", "next"), outcomes.runEvents);
+                outcomes.assertAgree();
+                assertEquals(List.of(), outcomes.errors, statement);
+                assertEquals(List.of(), outcomes.failedAssertions, statement);
+                assertFalse(outcomes.verification.isViolationFound(), statement);
+                assertEquals(List.of("move", "next"), outcomes.runEvents);
+            }
+        }
+        // the handler ends at the statement
+        assertEquals(List.of(), LOG);
+    }
+
+    @Test
+    void aSourceAppendedWhileTheProgramIsSetUpCannotDefine() {
+        BProgram bprog = new StringBProgram(DAL) {
+            @Override
+            protected void setupProgramScope(Scriptable scope) {
+                super.setupProgramScope(scope);
+                appendSource("ctx.query('Late', 'SELECT * FROM room')");
+            }
+        };
+        try (ContextEngine engine = ContextBProgram.install(bprog, true)) {
+            Exception error = runToError(bprog);
+
+            assertTrue(error.getMessage().contains("ctx.query can be called only from top-level program code, before"
+                    + " the program starts"), error.getMessage());
+        }
+    }
+
+    @Test
+    void aStartThatEndsInAStorageConflictIsAStart() throws Exception {
+        String writer = "bp.store.put('k', '%s'); sync({waitFor: Event('move')})";
+        BProgram bprog = program(DAL, MOVER,
+                bthread("one", String.format(writer, "one")), bthread("two", String.format(writer, "two")));
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            BProgramSyncSnapshot started = bprog.setup().start(executor, bprog.getStorageModificationStrategy());
+            assertTrue(started.getViolationTag() instanceof StorageConflictViolation, "a conflict was expected");
+
+            assertDoesNotThrow(() -> started.triggerEvent(new BEvent("move"), executor, List.of(),
+                    bprog.getStorageModificationStrategy()));
+        } finally {
+            executor.shutdown();
+        }
     }
 
     private static final String[] FAILING_ASSERTION = {DAL,
