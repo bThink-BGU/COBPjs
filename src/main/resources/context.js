@@ -49,7 +49,8 @@ const ctx = (function () {
     }
 
     function string(call, value) {
-        if (!isString(value)) {
+        // an object that only has String's prototype passes isString, but cannot be turned into a string
+        if (!isString(value) || typeof value !== 'string' && Object.prototype.toString.call(value) !== '[object String]') {
             fail(call + ': the first argument must be a string, not ' + describe(value))
         }
         return String(value)
@@ -63,6 +64,21 @@ const ctx = (function () {
             fail(call + ': the parameters must be an object, not ' + describe(value))
         }
         return value
+    }
+
+    /**
+     * Makes a call of db or a read of ctx. In a function effect, one that throws leaves the context as it was,
+     * also if it was code of the program that ran while an argument was read that changed it.
+     */
+    function atomically(call) {
+        if (!ctx_proxy.isInFunctionEffect()) {
+            return call()
+        }
+        let result
+        ctx_proxy.atomically(function () {
+            result = call()
+        })
+        return result
     }
 
     function copy(value, copies) {
@@ -95,10 +111,14 @@ const ctx = (function () {
     __cobp_effect__ = function (eventName, db, event) {
         effectFunctions[eventName]({
             query: function (sql, p) {
-                return db.query(string('db.query', sql), params('db.query', p))
+                return atomically(function () {
+                    return db.query(string('db.query', sql), params('db.query', p))
+                })
             },
             exec: function (sql, p) {
-                return db.exec(string('db.exec', sql), params('db.exec', p))
+                return atomically(function () {
+                    return db.exec(string('db.exec', sql), params('db.exec', p))
+                })
             }
         }, event)
     }
@@ -165,7 +185,9 @@ const ctx = (function () {
         },
         /** The rows of a defined query, or of a read statement. */
         runQuery: function (nameOrSql, p) {
-            return ctx_proxy.runQuery(string('ctx.runQuery', nameOrSql), params('ctx.runQuery', p))
+            return atomically(function () {
+                return ctx_proxy.runQuery(string('ctx.runQuery', nameOrSql), params('ctx.runQuery', p))
+            })
         },
         /**
          * Defines a contextual b-thread: fn(seed) runs as a live copy for every result of the query. The copy

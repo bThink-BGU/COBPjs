@@ -2,6 +2,7 @@ package il.ac.bgu.cs.bp.bpjs.context;
 
 import il.ac.bgu.cs.bp.bpjs.exceptions.BPjsRuntimeException;
 import org.mozilla.javascript.Context;
+import org.mozilla.javascript.Function;
 import org.mozilla.javascript.NativeArray;
 import org.mozilla.javascript.NativeObject;
 import org.mozilla.javascript.ScriptRuntime;
@@ -95,10 +96,9 @@ public final class ContextJsProxy {
         boolean named = engine.isQuery(nameOrSql) || SqlText.isIdentifier(nameOrSql);
         ContextEngine.EffectSession session = ContextAccess.currentEffectSession();
         if (session != null) {
-            // the parameters are read by code of the program, which can change the context
-            return session.atomically(() -> jsRows(named
+            return jsRows(named
                     ? session.named(nameOrSql)
-                    : session.query(nameOrSql, params(jsParamsOrNull))));
+                    : session.query(nameOrSql, params(jsParamsOrNull)));
         }
         ContextImage image = engine.adopt(ContextAccess.currentImage());
         if (named) {
@@ -206,6 +206,20 @@ public final class ContextJsProxy {
             throw new BPjsRuntimeException(call
                     + " can be called only from top-level program code, before the program starts");
         }
+    }
+
+    public boolean isInFunctionEffect() {
+        return ContextAccess.currentEffectSession() != null;
+    }
+
+    /**
+     * Makes a call of db or a read of ctx in the function effect that runs; if it throws, what it changed is
+     * undone. The call includes reading its arguments, which can run code of the program.
+     */
+    public void atomically(Function call) {
+        Scriptable scope = currentScope();
+        ContextAccess.currentEffectSession().atomically(
+                () -> call.call(Context.getCurrentContext(), scope, scope, new Object[0]));
     }
 
     /** Raises a misuse that context.js found. Errors thrown by JS itself would not be reported as violations. */

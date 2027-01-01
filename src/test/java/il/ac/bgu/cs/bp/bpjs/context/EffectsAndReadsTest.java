@@ -484,12 +484,12 @@ class EffectsAndReadsTest {
     void anyCallOfDbOrReadOfCtxThatThrowsCanBeCaught() {
         String badString = "Object.create(String.prototype)";
         String[][] calls = {
-                {"db.exec(" + badString + ")", "is not an instance of class NativeString"},
-                {"db.query(" + badString + ")", "is not an instance of class NativeString"},
+                {"db.exec(" + badString + ")", "db.exec: the first argument must be a string"},
+                {"db.query(" + badString + ")", "db.query: the first argument must be a string"},
                 {"db.query('SELECT 1 AS a, 2 AS a')", "two result columns named 'a'"},
                 {"ctx.runQuery(42)", "ctx.runQuery: the first argument must be a string"},
                 {"ctx.runQuery('SELECT 1 AS a, 2 AS a')", "two result columns named 'a'"},
-                {"ctx.runQuery(" + badString + ")", "is not an instance of class NativeString"},
+                {"ctx.runQuery(" + badString + ")", "ctx.runQuery: the first argument must be a string"},
                 {"ctx.runQuery('Occupied', 5)", "ctx.runQuery"},
                 {"ctx.isActive(5)", "ctx.isActive"},
                 {"ctx.freeze(5)", "ctx.freeze"},

@@ -750,6 +750,8 @@ public final class ContextEngine implements AutoCloseable {
          * the errors of other calls leave no trace, so a body may catch them and go on.
          */
         private Throwable fatal;
+        /** How many calls that can be undone are running, each within the one before. */
+        private int depth;
 
         @Override
         public Rows query(String sql, ParamSource params) {
@@ -788,13 +790,15 @@ public final class ContextEngine implements AutoCloseable {
         }
 
         private <T> T undoneIfThrown(Supplier<T> action) {
-            Savepoint before = db.savepoint();
+            // one savepoint per depth, so their number stays small however many calls the effect makes
+            Savepoint before = db.savepoint("cobp_call_" + ++depth);
             boolean done = false;
             try {
                 T result = action.get();
                 done = true;
                 return result;
             } finally {
+                depth--;
                 if (!done) {
                     undoTo(before);
                 }

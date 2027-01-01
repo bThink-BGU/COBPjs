@@ -246,11 +246,14 @@ final class ContextDatabase implements AutoCloseable {
         baseline = counters();
     }
 
-    /** A point of the running transaction that {@link #rollbackTo} can return to. */
-    Savepoint savepoint() {
+    /**
+     * A point of the running transaction that {@link #rollbackTo} can return to. A savepoint of the same name
+     * is replaced. Callers reuse names, since H2's rollback to a savepoint takes time for every one it holds.
+     */
+    Savepoint savepoint(String name) {
         checkOpen();
         try {
-            return connection.setSavepoint();
+            return connection.setSavepoint(name);
         } catch (SQLException e) {
             throw new IllegalStateException("Cannot set a savepoint: " + e.getMessage(), e);
         }

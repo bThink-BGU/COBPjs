@@ -10,6 +10,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -22,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeout;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** A call of ctx or db that throws leaves no trace, so a program may catch its error and go on. */
@@ -238,6 +240,48 @@ public class CatchableErrorsTest {
 
             assertEquals(List.of("go", "item 1"), run(program(DAL, effect, REPORT)), read);
         }
+    }
+
+    /** Values whose conversion, which the call itself makes, changes the context. */
+    @Test
+    void whatReadingAnArgumentDidIsUndoneWithTheFailedCall() {
+        String deleting = "function () { db.exec('DELETE FROM item'); return 'x' }";
+        String notAString = "Object.assign(function () {}, {toString: " + deleting + "})";
+        String badString = "Object.assign(new String('x'), {toString: " + deleting + "})";
+        String[] calls = {
+                "db.exec(" + notAString + ")",
+                "db.query(" + notAString + ")",
+                "ctx.runQuery(" + notAString + ")",
+                "db.exec(" + badString + ")",
+                "db.query(" + badString + ")",
+                "ctx.runQuery(" + badString + ")",
+                "db.exec('DELETE FROM item', " + notAString + ")",
+                "db.query('SELECT * FROM item', " + notAString + ")",
+                "ctx.runQuery('SELECT * FROM item', " + notAString + ")"};
+        for (String call : calls) {
+            String effect = String.join("\n",
+                    "ctx.effect('go', function (db) {",
+                    "  let caught = false",
+                    "  try { " + call + " } catch (e) { caught = true }",
+                    "  bp.ASSERT(caught, 'nothing was thrown')",
+                    "})");
+
+            assertEquals(List.of("go", "item 1"), run(program(DAL, effect, REPORT)), call);
+        }
+    }
+
+    /** Takes a few seconds at most; with a cost that grows with the square of the number of calls, many times more. */
+    @Test
+    void manyCaughtFailuresInOneEffectTakeTimeInProportion() {
+        BProgram bprog = program(DAL,
+                "ctx.effect('go', function (db) {",
+                "  for (let i = 0; i < 20000; i++) {",
+                "    try { db.exec('INSERT INTO item VALUES (1, \\'dup\\')') } catch (e) { }",
+                "  }",
+                "})",
+                REPORT);
+
+        assertTimeout(Duration.ofSeconds(10), () -> assertEquals(List.of("go", "item 1"), run(bprog)));
     }
 
     @Test

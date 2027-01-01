@@ -22,9 +22,7 @@ public final class EffectDbProxy implements Serializable {
     }
 
     public Object query(String sql, Object jsParamsOrNull) {
-        // the parameters are read by code of the program, which can change the context
-        return call(() -> session.atomically(
-                () -> ContextJsProxy.jsRows(session.query(sql, ContextJsProxy.params(jsParamsOrNull)))));
+        return ContextJsProxy.jsRows(call(() -> session.query(sql, ContextJsProxy.params(jsParamsOrNull))));
     }
 
     public int exec(String sql, Object jsParamsOrNull) {
