@@ -319,6 +319,9 @@ step. The new side's `ttt-verify` was also run with another BPjs jar in place of
   (`97ff0a4`, `bf65452`, `ad5e1ee`) on top of `3e1fa48`.
 - B: the tag `0.15.0` (`f4352b6`) with the first two hook commits, `97ff0a4` and `bf65452`, applied on top.
 
+The branch `cobp-sync-snapshot-hook` was deleted from BPjs on 2027-01-01, after COBPjs stopped using the hook, so
+these commits are no longer on any BPjs branch.
+
 **A and B differ by 18 commits: the 17 from `0.15.0` to `3e1fa48`, which include the packed saved states, and the
 third hook commit.** Only that jar differs on the class path. The two were run alternately, one run each time,
 without warm-up:
@@ -349,8 +352,9 @@ JVM, add `"-Dexec.args=ring-100 run"`, and `once` to run it a single time.
 Old side, including the small programs and the temporary changes: see `benchmarks/old/README.md`.
 
 For the A and B runs, which belong to the hook build, B was built in a separate clone of BPjs, without installing it.
-These steps apply to COBPjs at `4b814f7` (`cd01109` with the benchmark): with the current tree the hook jar is the
-wrong BPjs.
+The steps record how the comparison was made. They can no longer be repeated from the BPjs repository, because the
+branch with the hook commits was deleted. They applied to COBPjs at `4b814f7` (`cd01109` with the benchmark): with the
+current tree the hook jar is the wrong BPjs.
 
 ```powershell
 git switch -c hook-on-release 0.15.0
