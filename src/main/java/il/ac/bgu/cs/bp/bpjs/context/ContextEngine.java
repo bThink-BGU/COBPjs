@@ -133,6 +133,7 @@ public final class ContextEngine implements AutoCloseable {
     public void schema(String sql) {
         define("ctx.schema", () -> {
             require(sql, "ctx.schema", "sql");
+            requireContextStateOnly(sql);
             for (String statement : SqlText.splitStatements(sql)) {
                 String keyword = SqlText.firstKeyword(statement);
                 if (!SCHEMA_KEYWORDS.contains(keyword)) {
@@ -178,6 +179,9 @@ public final class ContextEngine implements AutoCloseable {
             require(eventName, "ctx.effect", "eventName");
             if (effects.containsKey(eventName)) {
                 throw new BPjsRuntimeException("An effect for event '" + eventName + "' is already defined");
+            }
+            if (sqlOrNullForJsFunction != null) {
+                requireContextStateOnly(sqlOrNullForJsFunction);
             }
             effects.put(eventName, sqlOrNullForJsFunction);
         });
@@ -574,11 +578,22 @@ public final class ContextEngine implements AutoCloseable {
             throw new BPjsRuntimeException(what + " must be a single SELECT, WITH, VALUES or TABLE statement,"
                     + " not: " + sql);
         }
+        requireContextStateOnly(sql);
         return statements.get(0);
+    }
+
+    /** Refuses SQL through which state that is not part of the context could reach the program. */
+    private static void requireContextStateOnly(String sql) {
+        String found = SqlText.stateOutsideContext(sql);
+        if (found != null) {
+            throw new BPjsRuntimeException("SQL may not use " + found + ", since that is not part of the"
+                    + " context: " + sql);
+        }
     }
 
     /** Runs data changing statements and returns the number of rows changed. Nothing runs if one is not allowed. */
     private int change(String sql, ParamSource params) {
+        requireContextStateOnly(sql);
         List<String> statements = SqlText.splitStatements(sql);
         for (String statement : statements) {
             String keyword = SqlText.firstKeyword(statement);

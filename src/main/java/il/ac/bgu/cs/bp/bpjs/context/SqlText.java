@@ -5,6 +5,8 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Pure functions over SQL text, reading it as H2 does: string literals ({@code '...'} and
@@ -27,6 +29,9 @@ final class SqlText {
             this.end = end;
         }
     }
+
+    private static final Pattern DELTA_TABLE = Pattern.compile(
+            "(?<!\\p{javaJavaIdentifierPart})(final|new|old)\\s+table\\s*\\(", Pattern.CASE_INSENSITIVE);
 
     private SqlText() {
     }
@@ -164,15 +169,48 @@ final class SqlText {
                     result.add(word.toLowerCase(Locale.ROOT));
                 }
             } else if (segment.kind == Kind.QUOTED) {
-                String quote = sql.substring(segment.start, segment.start + 1);
-                String name = sql.substring(segment.start + 1, segment.end);
-                if (name.endsWith(quote)) {
-                    name = name.substring(0, name.length() - 1);
-                }
-                result.add(name.replace(quote + quote, quote).toLowerCase(Locale.ROOT));
+                result.add(unquoted(sql, segment).toLowerCase(Locale.ROOT));
             }
         }
         return result;
+    }
+
+    /**
+     * Names what the text uses that would let state which is not part of the context reach a program, or
+     * returns null: a session variable, which outlives a transaction; {@code _ROWID_}, which depends on a
+     * table's history; or a data change delta table, which changes data in a read.
+     */
+    static String stateOutsideContext(String sql) {
+        StringBuilder code = new StringBuilder();
+        for (Segment segment : segments(sql)) {
+            if (segment.kind == Kind.CODE) {
+                code.append(sql, segment.start, segment.end);
+            } else if (segment.kind == Kind.QUOTED && unquoted(sql, segment).equalsIgnoreCase("_rowid_")) {
+                return "_ROWID_";
+            } else {
+                // what is in a literal or a comment is not used, and a comment separates words
+                code.append(segment.kind == Kind.COMMENT ? " " : "\"");
+            }
+        }
+        int variable = code.indexOf("@");
+        if (variable >= 0) {
+            return "the session variable @" + code.substring(variable + 1, wordEnd(code.toString(), variable + 1));
+        }
+        if (codeWords(code.toString()).stream().anyMatch("_ROWID_"::equalsIgnoreCase)) {
+            return "_ROWID_";
+        }
+        Matcher delta = DELTA_TABLE.matcher(code);
+        return delta.find() ? delta.group(1).toUpperCase(Locale.ROOT) + " TABLE" : null;
+    }
+
+    /** The name a quoted identifier segment stands for. */
+    private static String unquoted(String sql, Segment segment) {
+        String quote = sql.substring(segment.start, segment.start + 1);
+        String name = sql.substring(segment.start + 1, segment.end);
+        if (name.endsWith(quote)) {
+            name = name.substring(0, name.length() - 1);
+        }
+        return name.replace(quote + quote, quote);
     }
 
     /** Whether the words ORDER and BY appear one after the other outside literals and comments. */

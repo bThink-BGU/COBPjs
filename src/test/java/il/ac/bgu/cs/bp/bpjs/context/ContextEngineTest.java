@@ -553,8 +553,9 @@ class ContextEngineTest {
                 "WITH x AS (SELECT 1) DELETE FROM piece"}) {
             rejected(() -> engine.select(image, sql, ParamSource.NONE));
         }
-        // a select that changes data as it reads is undone
-        engine.select(image, "SELECT * FROM OLD TABLE (DELETE FROM piece)", ParamSource.NONE);
+        // so is a select that changes data as it reads
+        rejected(() -> engine.select(image, "SELECT * FROM OLD TABLE (DELETE FROM piece)", ParamSource.NONE),
+                "OLD TABLE");
         assertEquals(3, content(image).size());
     }
 

@@ -845,6 +845,73 @@ class EffectsAndReadsTest {
         assertTrue(outcomes.errors.get(0).getMessage().contains("same identity"), outcomes.errors.get(0).getMessage());
     }
 
+    /** Statements using state that is not part of the context: a read and a change of each form. */
+    private static final String[][] OUTSIDE_STATE = {
+            {"session variable", "SELECT id, SET(@x, 1) FROM room",
+                    "UPDATE room SET occupied = @x IS NULL"},
+            {"_ROWID_", "SELECT id, _rowid_ FROM room", "DELETE FROM room WHERE _ROWID_ = 1"},
+            {"_ROWID_", "SELECT id, r.\"_RowId_\" FROM room r", "DELETE FROM room WHERE `_rowid_` = 1"},
+            {"FINAL TABLE", "SELECT * FROM FINAL /* c */ TABLE(UPDATE room SET occupied = TRUE)",
+                    "INSERT INTO room SELECT id || 'x', occupied FROM FINAL TABLE (DELETE FROM room)"},
+            {"NEW TABLE", "SELECT * FROM new table(UPDATE room SET occupied = TRUE)",
+                    "INSERT INTO room SELECT id || 'x', occupied FROM NEW TABLE (DELETE FROM room)"},
+            {"OLD TABLE", "SELECT * FROM OLD\nTABLE (DELETE FROM room)",
+                    "INSERT INTO room SELECT id || 'x', occupied FROM OLD TABLE (DELETE FROM room)"}};
+
+    @Test
+    void aReadOfStateOutsideTheContextIsRejected() {
+        for (String[] form : OUTSIDE_STATE) {
+            assertMisuseIsAViolation("ctx.runQuery(" + jsString(form[1]) + ")", form[0]);
+        }
+    }
+
+    @Test
+    void anEffectUsingStateOutsideTheContextIsRejected() {
+        for (String[] form : OUTSIDE_STATE) {
+            String statement = jsString(form[2]);
+            String sqlEffect = startFailure("ctx.effect('bad', " + statement + ")");
+            assertTrue(sqlEffect.contains(form[0]), sqlEffect);
+
+            for (String call : new String[]{"db.exec(" + statement + ")", "db.query(" + jsString(form[1]) + ")"}) {
+                String violation = violationOf("ctx.effect('bad', function (db) { " + call + " })",
+                        bthread("bt", "sync({request: Event('bad')})"));
+                assertTrue(violation.contains(form[0]), violation);
+            }
+        }
+    }
+
+    @Test
+    void aDefinitionUsingStateOutsideTheContextStopsTheStart() {
+        for (String[] form : OUTSIDE_STATE) {
+            for (String definition : new String[]{
+                    "ctx.query('bad', " + jsString(form[1]) + ")",
+                    "ctx.exec(" + jsString(form[2]) + ")",
+                    "ctx.schema(" + jsString("CREATE VIEW v AS " + form[1]) + ")"}) {
+                String message = startFailure("try { " + definition + " } catch (e) { }");
+
+                assertTrue(message.contains(form[0]), definition + ": " + message);
+            }
+        }
+    }
+
+    @Test
+    void theSameTextInALiteralOrACommentIsAccepted() {
+        String text = "'@x _ROWID_ FINAL TABLE( NEW TABLE( OLD TABLE('";
+        assertEquals(List.of("set", "n=2"), run(program(DAL,
+                "ctx.schema(`CREATE TABLE note(id VARCHAR DEFAULT " + text + " PRIMARY KEY) -- @x _ROWID_`)",
+                "ctx.exec(`INSERT INTO note VALUES (" + text + ") /* OLD TABLE( */`)",
+                "ctx.query('Notes', `SELECT * FROM note WHERE id = " + text + " // _ROWID_`)",
+                "ctx.effect('set', `INSERT INTO note VALUES ('b' || " + text + ")`)",
+                bthread("bt",
+                        "sync({request: Event('set')})",
+                        "const n = ctx.runQuery(`SELECT id FROM note WHERE id <> " + text + " || 'z'`).length",
+                        "sync({request: Event('n=' + n)})"))));
+    }
+
+    private static String jsString(String text) {
+        return "'" + text.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n") + "'";
+    }
+
     @Test
     void installingTwiceIsRejected() {
         BProgram bprog = program(DAL);

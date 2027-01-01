@@ -169,6 +169,7 @@ In a function effect only:
 
 * Every table has a primary key. The program supplies its own ids.
 * Rejected: identity (auto-increment) columns, sequences, invisible columns, triggers, synonyms, user-defined functions and aggregates, temporary tables, linked tables, and tables outside the default schema.
+* Rejected in every statement, since it would let state that is not part of the context reach the program: session variables (`@x`), `_ROWID_`, and the data change delta tables `FINAL TABLE`, `NEW TABLE` and `OLD TABLE`. The same text inside a string literal or a comment is fine.
 * Values are booleans, numbers, strings and `null`. Reading a value of another type (`DATE`, `TIMESTAMP`, `CLOB`, ...) is an error, at start if the initial data has one.
 * A row has its columns under the names written in `CREATE TABLE`, or under the `AS` alias. The names are case-sensitive in JS.
 

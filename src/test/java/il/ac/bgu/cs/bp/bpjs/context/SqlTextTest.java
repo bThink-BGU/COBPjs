@@ -7,6 +7,7 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SqlTextTest {
@@ -49,6 +50,17 @@ class SqlTextTest {
     void includesQuotedIdentifiersAndSkipsNumbers() {
         assertEquals(Set.of("select", "from", "piece", "where", "x"),
                 SqlText.identifiers("SELECT 12 FROM \"Piece\" WHERE x > 1e5"));
+    }
+
+    @Test
+    void findsTheUseOfStateOutsideTheContext() {
+        assertEquals("the session variable @x_1", SqlText.stateOutsideContext("SELECT SET(@x_1, 1)"));
+        assertEquals("_ROWID_", SqlText.stateOutsideContext("SELECT t._rowid_ FROM t"));
+        assertEquals("_ROWID_", SqlText.stateOutsideContext("SELECT \"_RowId_\" FROM t"));
+        assertEquals("FINAL TABLE", SqlText.stateOutsideContext("SELECT * FROM final/**/table (DELETE FROM t)"));
+        assertNull(SqlText.stateOutsideContext("SELECT '@x', \"@y\", my_rowid_, _rowid_x FROM t -- @z _ROWID_"));
+        assertNull(SqlText.stateOutsideContext("SELECT renew, table_1 FROM old_table WHERE new = final"));
+        assertNull(SqlText.stateOutsideContext("INSERT INTO new TABLE src"));
     }
 
     @Test
