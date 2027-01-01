@@ -587,7 +587,10 @@ class EffectsAndReadsTest {
         assertVerificationRefuses(List.of(), writer);
     }
 
-    /** A read needs the context that the write replaced, so it fails before any event could apply the write. */
+    /**
+     * A read needs a context under the key, so after a write that took it away, by another value or by removal,
+     * it fails before any event could apply the write.
+     */
     @Test
     void aReadOfTheContextAfterAWriteOfTheReservedKeyFailsAtOnce() {
         String write = "bp.store.put('COBP.context', 1)";
@@ -596,11 +599,32 @@ class EffectsAndReadsTest {
         assertFailsAtOnce(List.of(), bthread("w", write, query, ENTER_R1));
         // in a last step, which no event follows
         assertFailsAtOnce(List.of("enter"), bthread("w", ENTER_R1, write, query));
+        assertFailsAtOnce(List.of("enter"), bthread("w", ENTER_R1, "bp.store.remove('COBP.context')", query));
         // a live copy that reads its seed, or asks about it
         for (String read : List.of("room.occupied", "ctx.isActive(room)")) {
             assertFailsAtOnce(List.of("enter"),
                     "ctx.bthread('copy', 'Occupied', function (room) {\n" + write + "\n" + read + "\n})",
                     bthread("w", ENTER_R1));
+        }
+    }
+
+    /** The context is still under the key, so the read succeeds, and only the write is there to be refused. */
+    @Test
+    void aReadOfTheContextAfterPuttingItBackDoesNotReportTheWrite() {
+        for (String write : List.of("bp.store.put('COBP.context', bp.store.get('COBP.context'))",
+                "bp.store.keys().forEach(function (k) { bp.store.put(k, bp.store.get(k)) })")) {
+            // a last step, which no event follows; the assertion shows that the read answers
+            String writer = bthread("w", ENTER_R1, write, "bp.ASSERT(ctx.runQuery('Occupied').length == 1, 'read')");
+            BProgram bprog = program(DAL, writer);
+            List<BEvent> events = new ArrayList<>();
+
+            // throws if the run reports anything
+            BProgramSyncSnapshot end = TestSupport.runToLastSnapshot(bprog, events);
+
+            assertEquals(List.of("enter"), names(events), write);
+            assertEquals(List.of("r1"), occupied(bprog, end), write);
+            assertEquals(List.of("enter"), run(program(DAL, writer)), write);
+            assertVerificationRefuses(List.of("enter"), writer);
         }
     }
 
