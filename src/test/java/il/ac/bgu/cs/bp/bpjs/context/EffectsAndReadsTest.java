@@ -1245,7 +1245,6 @@ class EffectsAndReadsTest {
         assertMisuseIsAViolation("ctx.runQuery('SELECT _ROW\u0131D_ FROM room')", "_ROWID_");
     }
 
-    /** The query reads the table although it spells the name as only H2's folding of case matches. */
     @Test
     void keywordsInEitherOfH2sFoldingsAreRejectedInAProgram() {
         assertMisuseIsAViolation("ctx.runQuery('SELECT _ROW\u0130D_ FROM room')", "_ROWID_");
@@ -1253,6 +1252,7 @@ class EffectsAndReadsTest {
                 "FINAL TABLE");
     }
 
+    /** The query reads the table although it spells the name as only H2's folding of case matches. */
     @Test
     void aBoundQueryThatSpellsItsTableWithADotlessIIsReRun() {
         assertEquals(List.of("drop", "n=0"), run(program(
