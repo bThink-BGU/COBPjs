@@ -54,10 +54,9 @@ function bthread(name, data, fn) {
  * Appends the b-thread's event sets of one field to a sync statement.
  * @param {SyncStatement} stmt the statement to add to
  * @param {string} field the field: waitFor, block or interrupt
- * @param value not used; the event sets are read from bp.thread.data[field]
  * @private
  */
-function __appendToStmtPart__(stmt, field, value) {
+function __appendToStmtPart__(stmt, field) {
     if (bp.thread.data[field].length === 0) {
         return;
     }
@@ -89,9 +88,9 @@ const __prepareStatement__ = function(statement) {
         Object.assign(stmt,statement);
     }
 
-    __appendToStmtPart__(stmt, 'waitFor', bp.thread.data.waitFor);
-    __appendToStmtPart__(stmt, 'block', bp.thread.data.block);
-    __appendToStmtPart__(stmt, 'interrupt', bp.thread.data.interrupt);
+    __appendToStmtPart__(stmt, 'waitFor');
+    __appendToStmtPart__(stmt, 'block');
+    __appendToStmtPart__(stmt, 'interrupt');
 
     // Implementation note: we use [].concat.apply(...) to flatten arrays that
     // may have been passed to `request`. This is not needed in waitFor etc.,
