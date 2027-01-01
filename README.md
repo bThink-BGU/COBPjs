@@ -4,6 +4,8 @@ This repository contains a javascript-based [Context-Oriented Behavioral Program
 
 The context of a program is an in-memory SQL database (H2). The program defines it, queries it and changes it with SQL from its JavaScript files.
 
+**Documentation site:** https://bthink-bgu.github.io/COBPjs/
+
 [![](https://jitpack.io/v/bThink-BGU/COBPjs.svg)](https://jitpack.io/#bThink-BGU/COBPjs)
 
 

@@ -1,0 +1,29 @@
+# Limits and pitfalls
+
+## SQL checks
+
+The checks on SQL text exist to catch mistakes: a statement that would keep state outside the context, or change the context outside an effect. They are not a sandbox. They read the text with their own scanner, and SQL written so that H2 reads it differently can get past them; a program that does this is no longer verified soundly. Treat the SQL of a program as you treat its JavaScript: as trusted code.
+
+## Interrupt handlers and event sets
+
+* Interrupt handlers of live copies that ended with their context can read the context as it is after the effect, and the key columns of their seed. `bp.store` is not available there.
+* Handlers of ordinary BPjs interrupts, and event-set predicates, cannot read the context.
+* BPjs does not report every error thrown inside an interrupt handler. A failed `bp.ASSERT` there is lost.
+
+## Effects
+
+* `bp.store` is not available inside an effect. The store key `COBP.context` is reserved.
+* `ctx.runQuery` cannot be called while an SQL effect is applied, for example from a getter in the event data. Use a function effect to read.
+
+## Names, rows and numbers
+
+* Do not start the name of your own b-threads with `Live copy: `. Live copies are named `Live copy: <name> [<identity>]` and are ended by name.
+* Rows and seeds are not ordinary JS objects: `Object.defineProperty` and similar fail on them.
+* Integers beyond 2^53 lose precision in JS.
+
+## JavaScript pitfalls of Rhino and BPjs
+
+* `e.name === 'x'` is always `false`, because the name is a Java string. Use `==`.
+* A `const` declared inside a loop keeps its first value on later passes. Use `var` or `let`.
+* `Event('x')` does not equal an `x` event that carries data. Wait for it with an event set: `bp.EventSet('x', function (e) { return e.name == 'x' })`.
+* Event data that other b-threads match by value should be a plain object built from column values, such as `{room: visit.room}`, not a row or a seed.

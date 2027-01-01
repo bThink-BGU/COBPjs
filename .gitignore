@@ -36,3 +36,6 @@ buildNumber.properties
 
 # General
 **/*.log
+
+# Documentation site build
+site/
