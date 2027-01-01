@@ -606,3 +606,13 @@ as it stands, the report says so and gives the new numbers alone.
 **Note, 2027-01-01.** Errors of `ctx` and `db` calls behave like ordinary
 JavaScript errors. A caught one no longer fails the effect or stops the start,
 because every call is now atomic: a call that throws leaves no trace.
+
+**Note, 2027-01-01 (2).** BPjs gained a step of its own for this: a storage
+strategy's `eventSelected(event, snapshot)`, whose store modifications are
+applied before any b-thread is interrupted or resumed. The effect of an event is
+applied there, by `ContextStorageStrategy`. The hook of section 6 remains for
+what that step cannot do: it sets up the context at start, and after an event
+it ends the live copies whose result left and starts the ones for new results.
+The hook does not write the store. Order in a step: the effect is applied, the
+b-threads the event interrupts are removed, the hook ends and starts live
+copies, b-threads resume.
