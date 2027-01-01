@@ -64,6 +64,10 @@ final class SqlText {
             "SEQUENCE", "TRIGGER", "SYNONYM", "ALIAS", "SELECT", "WITH", "VALUES", "INSERT", "UPDATE", "DELETE",
             "MERGE");
 
+    /** The shapes of number that a program may write: decimal, with an optional exponent, or hexadecimal. */
+    private static final Pattern NUMBER = Pattern.compile(
+            "0[xX][0-9a-fA-F]+|([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?");
+
     private static final String SCHEMA_KINDS =
             "CREATE TABLE, CREATE INDEX, CREATE VIEW, ALTER TABLE, ALTER INDEX and ALTER VIEW";
 
@@ -272,23 +276,78 @@ final class SqlText {
     }
 
     /**
-     * The first character of the text's code, outside literals, quoted identifiers and comments, with which the
-     * words of the text would not be read as H2 reads them, or -1 if there is none: a control character that H2
-     * skips as a space and Java takes for a part of a word (U+0000 to U+0008 and U+000E to U+001B), or a brace
-     * of the JDBC escape syntax, which H2 blanks out before it reads the text.
+     * The first character with which the text would not be read as H2 reads it, or -1 if there is none: in code,
+     * a control character that H2 skips as a space and Java takes for a part of a word (U+0000 to U+0008 and
+     * U+000E to U+001B); and a brace of the JDBC escape syntax, which H2 alters before it reads the text,
+     * anywhere but in a {@code '...'} literal or a {@code "..."} quoted identifier.
      */
     static int unreadableCharacter(String sql) {
         for (Segment segment : segments(sql)) {
-            if (segment.kind == Kind.CODE) {
-                for (int i = segment.start; i < segment.end; i++) {
-                    char c = sql.charAt(i);
-                    if (c <= 0x08 || c >= 0x0e && c <= 0x1b || c == '{' || c == '}') {
-                        return c;
-                    }
+            char opening = sql.charAt(segment.start);
+            if (segment.kind != Kind.CODE && (opening == '\'' || opening == '"')) {
+                continue;
+            }
+            for (int i = segment.start; i < segment.end; i++) {
+                char c = sql.charAt(i);
+                boolean control = c <= 0x08 || c >= 0x0e && c <= 0x1b;
+                if (c == '{' || c == '}' || control && segment.kind == Kind.CODE) {
+                    return c;
                 }
             }
         }
         return -1;
+    }
+
+    /**
+     * The first number or parameter of the text's code that does not stand alone, with what is glued to it, or
+     * null if there is none. H2 ends a number where its digits end, so it reads {@code 2L_ROWID_} as two words,
+     * and after a number or a parameter it starts a dollar-quoted string at {@code $$}. A number has one of the
+     * shapes of {@link #NUMBER} and no letter, digit, {@code _} or {@code $} follows it; no {@code $} follows a
+     * parameter.
+     */
+    static String gluedToken(String sql) {
+        for (Segment segment : segments(sql)) {
+            if (segment.kind != Kind.CODE) {
+                continue;
+            }
+            int i = segment.start;
+            while (i < segment.end) {
+                int c = sql.codePointAt(i);
+                if (sql.startsWith("::", i)) { // a cast
+                    i += 2;
+                } else if (c == ':' && i + 1 < segment.end && isWordStart(sql.charAt(i + 1))) {
+                    int end = NamedParams.pathEnd(sql, i + 1);
+                    if (sql.startsWith("$", end)) {
+                        return sql.substring(i, partsEnd(sql, end));
+                    }
+                    i = end;
+                } else if (c == '?' && sql.startsWith("$", i + 1)) {
+                    return sql.substring(i, partsEnd(sql, i + 1));
+                } else if (Character.isDigit(c)
+                        || c == '.' && i + 1 < segment.end && Character.isDigit(sql.codePointAt(i + 1))) {
+                    Matcher number = NUMBER.matcher(sql).region(i, segment.end);
+                    int end = number.lookingAt() ? number.end() : i;
+                    if (end == i || end < sql.length() && isWordPart(sql.codePointAt(end))) {
+                        return sql.substring(i, partsEnd(sql, end));
+                    }
+                    i = end;
+                } else if (Character.isJavaIdentifierStart(c)) {
+                    i = partsEnd(sql, i); // the digits of a word are no numbers
+                } else {
+                    i += Character.charCount(c);
+                }
+            }
+        }
+        return null;
+    }
+
+    /** The position after the run of characters, starting at {@code from}, that continue a word. */
+    private static int partsEnd(String text, int from) {
+        int i = from;
+        while (i < text.length() && isWordPart(text.codePointAt(i))) {
+            i += Character.charCount(text.codePointAt(i));
+        }
+        return i;
     }
 
     /**
@@ -355,10 +414,7 @@ final class SqlText {
                 String code = sql.substring(segment.start, segment.end);
                 int i = 0;
                 while (i < code.length()) {
-                    int end = i;
-                    while (end < code.length() && isWordPart(code.codePointAt(end))) {
-                        end += Character.charCount(code.codePointAt(end));
-                    }
+                    int end = partsEnd(code, i);
                     if (end > i && Character.isJavaIdentifierStart(code.codePointAt(i))) {
                         words.add(code.substring(i, end));
                     }

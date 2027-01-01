@@ -51,7 +51,8 @@ final class NamedParams {
         }
     }
 
-    private static int pathEnd(String code, int from) {
+    /** The position after the parameter name, dots included, that starts at {@code from}. */
+    static int pathEnd(String code, int from) {
         int end = SqlText.wordEnd(code, from);
         while (end < code.length() && code.charAt(end) == '.' && SqlText.wordEnd(code, end + 1) > end + 1) {
             end = SqlText.wordEnd(code, end + 1);

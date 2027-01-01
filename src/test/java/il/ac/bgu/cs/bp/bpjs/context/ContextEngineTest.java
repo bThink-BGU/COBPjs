@@ -352,7 +352,7 @@ class ContextEngineTest {
                 "SELECT id FROM piece }"}) {
             rejected(() -> engine.select(image, sql, ParamSource.NONE), "JDBC escape syntax is not supported");
         }
-        assertEquals(List.of(List.of("{a}")), read(image, "SELECT '{a}' AS \"{b}\" /* {c} */ FROM piece LIMIT 1"));
+        assertEquals(List.of(List.of("{a}")), read(image, "SELECT '{a}' AS \"{b}\" FROM piece LIMIT 1"));
         assertEquals(3, read(image, "SELECT id, CAST(DATE '2020-01-01' AS VARCHAR) FROM piece").size());
     }
 
@@ -368,6 +368,99 @@ class ContextEngineTest {
                 rejected(() -> definition.accept(other), "JDBC escape syntax is not supported");
             }
         }
+    }
+
+    /** H2's escape layer alters these braces too. */
+    @Test
+    void bracesInDollarQuotesBackticksAndCommentsAreRejected() {
+        String[] reads = {
+                "SELECT $${fn a}$$ FROM piece",
+                "SELECT $$a}$$ FROM piece",
+                "SELECT id AS `{a}` FROM piece",
+                "SELECT id FROM piece -- {",
+                "SELECT id FROM piece // }",
+                "SELECT id /* { */ FROM piece"};
+        for (String sql : reads) {
+            try (ContextEngine other = new ContextEngine()) {
+                rejected(() -> other.defineQuery("q", sql), "JDBC escape syntax is not supported");
+            }
+        }
+        ContextImage image = engine.start();
+        for (String sql : reads) {
+            rejected(() -> engine.select(image, sql, ParamSource.NONE), "JDBC escape syntax is not supported");
+        }
+    }
+
+    /**
+     * After a number or a parameter H2 starts a dollar-quoted string at {@code $$}, which hides from it the quote
+     * that would otherwise open a literal around the rest of the text.
+     */
+    @Test
+    void aDollarGluedToANumberOrAParameterIsRejectedInAProgram() {
+        String[][] schemas = {
+                {"CREATE VIEW w AS SELECT TOP 1$$'$$ id FROM piece; CREATE ROLE r1 --'", "1$$"}};
+        for (String[] c : schemas) {
+            try (ContextEngine other = new ContextEngine()) {
+                other.schema("CREATE TABLE piece(id VARCHAR PRIMARY KEY)");
+                rejected(() -> other.schema(c[0]), "'" + c[1] + "'", "must stand alone");
+            }
+        }
+        String alias = "DELETE FROM piece WHERE id IN (SELECT TOP 1$$'$$ FROM piece);"
+                + " CREATE ALIAS zabs FOR 'java.lang.Math.abs(int)' --'";
+        List<Consumer<ContextEngine>> definitions = List.of(
+                e -> e.exec(alias, ParamSource.NONE),
+                e -> e.defineEffect("e", alias),
+                e -> e.defineQuery("q", "SELECT TOP 1$$'$$, _ROWID_ FROM piece --'"));
+        for (Consumer<ContextEngine> definition : definitions) {
+            try (ContextEngine other = new ContextEngine()) {
+                other.schema("CREATE TABLE piece(id VARCHAR PRIMARY KEY)");
+                rejected(() -> definition.accept(other), "'1$$'", "must stand alone");
+            }
+        }
+        engine.defineEffect("Js", null);
+        ContextImage image = engine.start();
+        rejected(() -> engine.applyEffect(image, "Js", ParamSource.NONE,
+                session -> session.exec(alias, ParamSource.NONE)), "'1$$'", "must stand alone");
+        String[][] reads = {
+                {"SELECT TOP 2$$'$$, id FROM FINAL TABLE(UPDATE piece SET cell = 'x') --'", "2$$"},
+                {"SELECT TOP 2L$$'$$, id FROM FINAL TABLE(UPDATE piece SET cell = 'x') --'", "2L$$"},
+                {"SELECT TOP :n$$'$$, id FROM FINAL TABLE(UPDATE piece SET cell = 'x') --'", ":n$$"},
+                {"SELECT TOP :n.m$$'$$, _ROWID_ FROM piece --'", ":n.m$$"},
+                {"SELECT TOP ?$$'$$, _ROWID_ FROM piece --'", "?$$"},
+                {"SELECT TOP 1.e0$$'$$, _ROWID_ FROM piece --'", "1.e0$$"},
+                {"SELECT TOP .5$$'$$, _ROWID_ FROM piece --'", ".5$$"},
+                {"SELECT TOP 1$$'$$ x, (@c:=COALESCE(@c,0)+1) n FROM piece --'", "1$$"}};
+        ParamSource two = params(Map.of("n", 2, "n.m", 2));
+        for (String[] c : reads) {
+            rejected(() -> engine.select(image, c[0], two), "'" + c[1] + "'", "must stand alone");
+        }
+        assertEquals(3, content(image).size());
+    }
+
+    /** H2 ends a number where its digits end, so what is glued to it is a word of its own. */
+    @Test
+    void aWordGluedToANumberIsRejectedInAProgram() {
+        ContextImage image = engine.start();
+        String[][] reads = {
+                {"SELECT TOP 2L_ROWID_ FROM piece", "2L_ROWID_"},
+                {"SELECT TOP 2l_ROWID_ FROM piece", "2l_ROWID_"},
+                {"SELECT id FROM piece WHERE LENGTH(id)>0LORDER BY id DESC", "0LORDER"},
+                {"SELECT id FROM piece LIMIT 2L", "2L"},
+                {"SELECT id FROM piece WHERE LENGTH(id) > 1e", "1e"},
+                {"SELECT id FROM piece WHERE LENGTH(id) > 0x", "0x"}};
+        for (String[] c : reads) {
+            rejected(() -> engine.select(image, c[0], ParamSource.NONE), "'" + c[1] + "'", "must stand alone");
+        }
+    }
+
+    @Test
+    void numbersThatStandAloneAreAccepted() {
+        engine.schema("CREATE TABLE t1(col_2 DECIMAL(10,2) PRIMARY KEY, x1 INT DEFAULT 0x1F, s VARCHAR DEFAULT '2L$$')");
+        engine.exec("INSERT INTO t1(col_2) VALUES (.5), (1.), (12), (1.5E-3), (1e3)", ParamSource.NONE);
+        engine.defineEffect("Add", "INSERT INTO t1(col_2, x1) VALUES (:a1, 0X1f)");
+        ContextImage image = apply(engine.start(), "Add", Map.of("a1", 7));
+        assertEquals(5, read(image, "SELECT col_2, x1 FROM t1 WHERE col_2 < 1.5e3 AND col_2 > 1E-10 AND x1>0"
+                + " AND s IS NULL OR s = '2L$$' LIMIT 5").size());
     }
 
     @Test
