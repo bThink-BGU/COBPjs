@@ -341,6 +341,35 @@ class ContextEngineTest {
                 read(image, "SELECT cell AS \"\u0001\" FROM piece WHERE cell = '\u0001'"));
     }
 
+    /** H2's JDBC layer blanks out these braces before it parses, which joins what they keep apart. */
+    @Test
+    void jdbcEscapeBracesInSqlCodeAreRejected() {
+        ContextImage image = engine.start();
+        for (String sql : new String[]{
+                "SELECT * FROM FINAL {fn TABLE(UPDATE piece SET cell = 'x')}",
+                "SELECT * FROM FINAL TABLE {fn (UPDATE piece SET cell = 'x')}",
+                "SELECT {d '2020-01-01'} FROM piece",
+                "SELECT id FROM piece }"}) {
+            rejected(() -> engine.select(image, sql, ParamSource.NONE), "JDBC escape syntax is not supported");
+        }
+        assertEquals(List.of(List.of("{a}")), read(image, "SELECT '{a}' AS \"{b}\" /* {c} */ FROM piece LIMIT 1"));
+        assertEquals(3, read(image, "SELECT id, CAST(DATE '2020-01-01' AS VARCHAR) FROM piece").size());
+    }
+
+    @Test
+    void jdbcEscapeBracesStopADefinition() {
+        List<Consumer<ContextEngine>> definitions = List.of(
+                e -> e.schema("CREATE TABLE x(id INT PRIMARY KEY {)"),
+                e -> e.exec("DELETE FROM piece WHERE id = {fn LCASE('A')}", ParamSource.NONE),
+                e -> e.defineQuery("q", "SELECT * FROM FINAL {fn TABLE(DELETE FROM piece)}"),
+                e -> e.defineEffect("e", "DELETE FROM piece }"));
+        for (Consumer<ContextEngine> definition : definitions) {
+            try (ContextEngine other = new ContextEngine()) {
+                rejected(() -> definition.accept(other), "JDBC escape syntax is not supported");
+            }
+        }
+    }
+
     @Test
     void aFailedDefinitionStopsTheStart() {
         rejected(() -> engine.schema("CREATE SYNONYM p2 FOR piece"), "p2");

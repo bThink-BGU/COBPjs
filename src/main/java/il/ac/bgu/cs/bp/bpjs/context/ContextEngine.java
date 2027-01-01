@@ -618,10 +618,12 @@ public final class ContextEngine implements AutoCloseable {
      * words cannot be told apart to check that. Every SQL text of a program comes through here.
      */
     private static void requireContextStateOnly(String sql) {
-        int hidden = SqlText.hiddenSpace(sql);
-        if (hidden >= 0) {
-            throw new BPjsRuntimeException(String.format(
-                    "SQL may not contain the control character U+%04X outside literals and comments: %s", hidden, sql));
+        int unreadable = SqlText.unreadableCharacter(sql);
+        if (unreadable >= 0) {
+            String what = Character.isISOControl(unreadable)
+                    ? String.format("the control character U+%04X outside literals and comments", unreadable)
+                    : "'" + (char) unreadable + "' outside literals and comments: JDBC escape syntax is not supported";
+            throw new BPjsRuntimeException("SQL may not contain " + what + ": " + sql);
         }
         String found = SqlText.stateOutsideContext(sql);
         if (found != null) {

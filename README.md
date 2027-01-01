@@ -170,6 +170,7 @@ In a function effect only:
 * Every table has a primary key. The program supplies its own ids.
 * Rejected: identity (auto-increment) columns, sequences, invisible columns, triggers, synonyms, user-defined functions and aggregates, temporary tables, linked tables, and tables outside the default schema.
 * Rejected in every statement, since it would let state that is not part of the context reach the program: session variables (`@x`), `_ROWID_`, and the data change delta tables `FINAL TABLE`, `NEW TABLE` and `OLD TABLE`. The same text inside a string literal or a comment is fine.
+* Also rejected outside string literals, quoted identifiers and comments: `{` and `}` (the JDBC escape syntax, such as `{d '2020-01-01'}`, is not supported; write `DATE '2020-01-01'`), and the control characters U+0000 to U+0008 and U+000E to U+001B.
 * Values are booleans, numbers, strings and `null`. Reading a value of another type (`DATE`, `TIMESTAMP`, `CLOB`, ...) is an error, at start if the initial data has one.
 * A row has its columns under the names written in `CREATE TABLE`, or under the `AS` alias. The names are case-sensitive in JS.
 
