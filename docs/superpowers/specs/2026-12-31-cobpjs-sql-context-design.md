@@ -602,3 +602,7 @@ as it stands, the report says so and gives the new numbers alone.
 13. The frozen copy is made with `ctx.freeze(seed)` (the owner asked for the
     ability; the name and the "throws when the result has left" rule are the
     designer's).
+
+**Note, 2027-01-01.** Errors of `ctx` and `db` calls behave like ordinary
+JavaScript errors. A caught one no longer fails the effect or stops the start,
+because every call is now atomic: a call that throws leaves no trace.
