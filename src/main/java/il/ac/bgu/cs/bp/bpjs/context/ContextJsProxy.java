@@ -14,7 +14,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.stream.Collectors;
 
 /** In the global scope as ctx_proxy: what context.js calls. */
 public final class ContextJsProxy {
@@ -93,14 +92,14 @@ public final class ContextJsProxy {
         }
         ContextEngine.EffectSession session = ContextAccess.currentEffectSession();
         if (session != null) {
-            String sql = engine.isQuery(nameOrSql) ? engine.querySql(nameOrSql) : nameOrSql;
-            return jsRows(session.query(sql, params(jsParamsOrNull)));
+            return jsRows(engine.isQuery(nameOrSql)
+                    ? session.named(nameOrSql)
+                    : session.query(nameOrSql, params(jsParamsOrNull)));
         }
         ContextImage image = engine.adopt(ContextAccess.currentImage());
         if (engine.isQuery(nameOrSql)) {
             QueryResult result = engine.results(image, nameOrSql);
-            return jsRows(result.columns(),
-                    result.identities().stream().map(result::row).collect(Collectors.toList()));
+            return jsRows(result.columns(), result.rowsInQueryOrder());
         }
         return jsRows(engine.select(image, nameOrSql, params(jsParamsOrNull)));
     }

@@ -4,19 +4,28 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.NavigableMap;
+import java.util.stream.Collectors;
 
-/** The immutable result of a defined query: its rows, told apart by their identities. */
+/** The immutable result of a defined query: its rows, in the query's order and by their identities. */
 final class QueryResult {
 
     private final List<String> columns;
     private final List<String> keyColumns;
+    private final List<Object[]> inQueryOrder;
     /** Ordered by {@link SqlValues#ROW_ORDER} over the identity. */
     private final NavigableMap<List<Object>, Object[]> rows;
 
-    QueryResult(List<String> columns, List<String> keyColumns, NavigableMap<List<Object>, Object[]> rows) {
+    QueryResult(List<String> columns, List<String> keyColumns, List<Object[]> inQueryOrder,
+            NavigableMap<List<Object>, Object[]> rows) {
         this.columns = Collections.unmodifiableList(columns);
         this.keyColumns = Collections.unmodifiableList(keyColumns);
+        this.inQueryOrder = inQueryOrder;
         this.rows = rows;
+    }
+
+    /** The rows as a read of the query gives them: by its ORDER BY, or else by all their columns. */
+    List<Object[]> rowsInQueryOrder() {
+        return inQueryOrder.stream().map(Object[]::clone).collect(Collectors.toList());
     }
 
     List<String> columns() {

@@ -14,6 +14,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.NavigableMap;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
@@ -72,6 +73,9 @@ public final class ContextEngine implements AutoCloseable {
     /** The database access of a running effect; valid only while the effect runs. */
     interface EffectSession {
         Rows query(String sql, ParamSource params);
+
+        /** The results of a named query, which must tell its rows apart. */
+        Rows named(String queryName);
 
         int exec(String sql, ParamSource params);
     }
@@ -632,6 +636,17 @@ public final class ContextEngine implements AutoCloseable {
         }
 
         @Override
+        public Rows named(String queryName) {
+            return call(() -> {
+                QueryDef query = ContextEngine.this.query(queryName);
+                String what = "Query '" + queryName + "'";
+                Rows rows = wrapped(what, () -> db.select(query.sql, ParamSource.NONE));
+                byIdentity(query, rows);
+                return rows;
+            });
+        }
+
+        @Override
         public int exec(String sql, ParamSource params) {
             return call(() -> {
                 require(sql, "db.exec", "sql");
@@ -749,19 +764,25 @@ public final class ContextEngine implements AutoCloseable {
         } finally {
             db.rollback();
         }
-        TreeMap<List<Object>, Object[]> byIdentity =
+        List<String> keyColumns = Arrays.stream(query.key)
+                .mapToObj(rows.columns()::get).collect(Collectors.toList());
+        return new QueryResult(rows.columns(), keyColumns, rows.rows(), byIdentity(query, rows));
+    }
+
+    /** The rows of a named query by their identities. Fails if two rows have the same one. */
+    private static NavigableMap<List<Object>, Object[]> byIdentity(QueryDef query, Rows rows) {
+        NavigableMap<List<Object>, Object[]> byIdentity =
                 new TreeMap<>((a, b) -> SqlValues.ROW_ORDER.compare(a.toArray(), b.toArray()));
         for (Object[] row : rows.rows()) {
             // a list that may hold null, which the key of an outer-joined table can be
             List<Object> identity = Collections.unmodifiableList(
                     Arrays.stream(query.key).mapToObj(i -> row[i]).collect(Collectors.toList()));
             if (byIdentity.put(identity, row) != null) {
-                throw new BPjsRuntimeException(what + ": two result rows have the same identity " + identity);
+                throw new BPjsRuntimeException("Query '" + query.name + "': two result rows have the same identity "
+                        + identity);
             }
         }
-        List<String> keyColumns = Arrays.stream(query.key)
-                .mapToObj(rows.columns()::get).collect(Collectors.toList());
-        return new QueryResult(rows.columns(), keyColumns, byIdentity);
+        return byIdentity;
     }
 
     /** The identities of result that other lacks. */

@@ -755,6 +755,96 @@ class EffectsAndReadsTest {
         assertEquals(List.of("text", "none", "object"), outcomes.runEvents);
     }
 
+    /** By v, descending, the ids are 2, 3, 1; by identity they are 1, 2, 3. */
+    private static final String ITEMS = String.join("\n",
+            "ctx.schema(`CREATE TABLE item(id INT PRIMARY KEY, v INT); CREATE TABLE log(id INT PRIMARY KEY)`)",
+            "ctx.populate('item', [{id: 1, v: 10}, {id: 2, v: 30}, {id: 3, v: 20}])",
+            "ctx.query('Descending', `SELECT * FROM item ORDER BY v DESC`)",
+            "ctx.query('ByValue', `SELECT v, id FROM item`)",
+            "const ids = function (query) {",
+            "  const rows = ctx.runQuery(query), result = []",
+            "  for (let i = 0; i < rows.length; i++) result.push(rows[i].id)",
+            "  return result.join()",
+            "}",
+            "const expect = function (query, expected) {",
+            "  bp.ASSERT(ids(query) == expected, query + ': ' + ids(query) + ', not ' + expected)",
+            "}");
+
+    @Test
+    void aNamedQueryComesInItsOwnOrderEverywhere() {
+        TestSupport.Outcomes outcomes = runAndVerify(ITEMS,
+                // each changes the order, so verification explores both ways to the same final order
+                "ctx.effect('first', function (db) {",
+                "  db.exec('UPDATE item SET v = 40 WHERE id = 1')",
+                "  bp.ASSERT(ids('Descending').indexOf('1,') == 0, 'first effect: ' + ids('Descending'))",
+                "})",
+                "ctx.effect('last', `UPDATE item SET v = 0 WHERE id = 2`)",
+                "ctx.effect('look', function () { expect('Descending', '1,3,2') })",
+                bthread("a", "expect('Descending', '2,3,1')", "sync({request: Event('first')})"),
+                bthread("b", "sync({request: Event('last')})"),
+                bthread("looker",
+                        "const seen = {first: false, last: false}",
+                        "for (var i = 0; i < 2; i++) {",
+                        "  var e = sync({waitFor: [Event('first'), Event('last')]})",
+                        "  seen[e.name] = true",
+                        "}",
+                        "expect('Descending', '1,3,2')",
+                        "sync({request: Event('look')})"));
+
+        outcomes.assertAgree();
+        assertFalse(outcomes.verification.isViolationFound(),
+                () -> outcomes.verification.getViolation().orElseThrow().describe());
+        assertTrue(outcomes.verifiedPaths.contains(List.of("first", "last", "look")), outcomes.verifiedPaths::toString);
+        assertTrue(outcomes.verifiedPaths.contains(List.of("last", "first", "look")), outcomes.verifiedPaths::toString);
+    }
+
+    @Test
+    void aNamedQueryWithoutOrderByComesInTheOrderOfAllItsColumns() {
+        TestSupport.Outcomes outcomes = runAndVerify(ITEMS,
+                "ctx.effect('look', function () { expect('ByValue', '1,3,2') })",
+                bthread("bt", "expect('ByValue', '1,3,2')", "sync({request: Event('look')})"));
+
+        outcomes.assertAgree();
+        assertFalse(outcomes.verification.isViolationFound(),
+                () -> outcomes.verification.getViolation().orElseThrow().describe());
+    }
+
+    @Test
+    void aNamedQueryKeepsItsOrderWhenItsImageIsLoadedAgain() {
+        BProgram bprog = program(ITEMS,
+                "ctx.effect('raise', `UPDATE item SET v = 40 WHERE id = 1`)",
+                bthread("bt", "sync({request: Event('idle')})"));
+        run(bprog);
+        ContextEngine engine = ContextBProgram.engineOf(bprog);
+        ContextImage initial = engine.start();
+
+        ContextImage raised = engine.applyEffect(initial, "raise", ParamSource.NONE, null);
+        engine.select(initial, "SELECT * FROM item", ParamSource.NONE);
+
+        assertEquals(List.of(1L, 2L, 3L), engine.results(raised, "Descending").rowsInQueryOrder().stream()
+                .map(row -> row[0]).collect(Collectors.toList()));
+    }
+
+    @Test
+    void aDuplicateIdentityReadInAnEffectFailsTheEffectEvenIfCaught() {
+        TestSupport.Outcomes outcomes = runAndVerify(
+                "ctx.schema(`CREATE TABLE person(id INT PRIMARY KEY); CREATE TABLE visit(n INT PRIMARY KEY, person INT)`)",
+                "ctx.populate('person', [{id: 1}])",
+                "ctx.populate('visit', [{n: 1, person: 1}])",
+                "ctx.query('Visitors', `SELECT p.id FROM person p JOIN visit v ON v.person = p.id`)",
+                "ctx.effect('visit', function (db) {",
+                "  db.exec('INSERT INTO visit VALUES (2, 1)')",
+                "  try { ctx.runQuery('Visitors') } catch (e) { }",
+                "  db.exec('DELETE FROM visit WHERE n = 2')",
+                "})",
+                bthread("bt", "sync({request: Event('visit')})"));
+
+        outcomes.assertAgree();
+        assertTrue(outcomes.verification.isViolationFound());
+        assertEquals(1, outcomes.errors.size());
+        assertTrue(outcomes.errors.get(0).getMessage().contains("same identity"), outcomes.errors.get(0).getMessage());
+    }
+
     @Test
     void installingTwiceIsRejected() {
         BProgram bprog = program(DAL);

@@ -200,13 +200,14 @@ In a function effect only:
   ````
 
 * Views, subqueries and common table expressions in `FROM` cannot supply identity columns. A pure aggregate such as `SELECT COUNT(*) FROM person` has no identity, so it cannot be a named query; pass it to `ctx.runQuery` instead.
-* Two results with the same identity are an error.
+* Two results with the same identity are an error, also if they exist only in the middle of an effect that reads the query.
 * Named queries take no parameters.
 
 **Order of results**
 
-* In a b-thread, `ctx.runQuery(name)` orders the results by identity. An `ORDER BY` in the named query does not change that.
-* `ctx.runQuery(selectSql)` and `db.query` sort the rows by all the columns, unless the words `ORDER BY` appear anywhere in the statement, also in a subquery or a window function. Then the rows are not sorted and come in the order the database returns them. Inside a function effect, `ctx.runQuery(name)` behaves this way too.
+* Every read, of a named query or of a statement, gives the rows in the query's own order. If the words `ORDER BY` appear in the statement (also in a subquery or a window function, but not in a string literal or a comment), that is the order in which the database returns them; otherwise the rows are sorted by all their columns.
+* Rows that an `ORDER BY` leaves tied follow the order in which the database holds the tables. During a function effect that is not yet the order it will have after the effect, so tied rows can come in another order there.
+* Live copies start in the order of their identities, whatever the order of the query.
 
 **Contextual b-threads**
 
