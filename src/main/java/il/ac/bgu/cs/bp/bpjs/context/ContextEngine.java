@@ -219,6 +219,17 @@ public final class ContextEngine implements AutoCloseable {
         });
     }
 
+    /**
+     * Fails the start for a definition call that threw. Of a call that already recorded its failure, that first
+     * record is the one that stays.
+     */
+    void recordThrownDefinition(String call) {
+        locked(() -> {
+            recordDefinitionFailure(call, new BPjsRuntimeException(call + ": the call threw an error"));
+            return null;
+        });
+    }
+
     // --- running
 
     /**

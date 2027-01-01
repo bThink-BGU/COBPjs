@@ -36,18 +36,38 @@ const ctx = (function () {
         ctx_proxy.fail(message)
     }
 
-    /** Checks that a definition call is made at the top level, and returns how to reject its arguments. */
-    function definition(call) {
+    /**
+     * Makes a definition call, which must be made at the top level; body gets how to reject its arguments. The
+     * call fails the start however it fails, also while reading an argument.
+     */
+    function definition(call, body) {
         ctx_proxy.checkDefining(call)
-        return function (message) {
-            ctx_proxy.failDefinition(call, call + ': ' + message)
+        let done = false
+        try {
+            body(function (message) {
+                ctx_proxy.failDefinition(call, call + ': ' + message)
+            })
+            done = true
+        } finally {
+            if (!done) {
+                ctx_proxy.definitionThrew(call)
+            }
+        }
+    }
+
+    /** An argument as text for an error message. It must not throw, or the error would be another one. */
+    function describe(value) {
+        try {
+            return String(value)
+        } catch (e) {
+            return 'a value of type ' + typeof value
         }
     }
 
     /** reject gets the message without the call's name; without it, the call is not a definition. */
     function string(call, value, reject) {
         if (!isString(value)) {
-            const message = 'the first argument must be a string, not ' + value
+            const message = 'the first argument must be a string, not ' + describe(value)
             reject ? reject(message) : fail(call + ': ' + message)
         }
         return String(value)
@@ -58,7 +78,7 @@ const ctx = (function () {
             return null
         }
         if (typeof value !== 'object') {
-            const message = 'the parameters must be an object, not ' + value
+            const message = 'the parameters must be an object, not ' + describe(value)
             reject ? reject(message) : fail(call + ': ' + message)
         }
         return value
@@ -113,48 +133,54 @@ const ctx = (function () {
     return Object.freeze({
         /** Defines tables and views: CREATE and ALTER statements. */
         schema: function (sql) {
-            const reject = definition('ctx.schema')
-            ctx_proxy.schema(string('ctx.schema', sql, reject))
+            definition('ctx.schema', function (reject) {
+                ctx_proxy.schema(string('ctx.schema', sql, reject))
+            })
         },
         /** Inserts the initial rows of a table, given as column-to-value objects. */
         populate: function (table, rows) {
-            const reject = definition('ctx.populate')
-            const name = string('ctx.populate', table, reject)
-            if (!Array.isArray(rows)) {
-                reject('the rows must be an array')
-            }
-            ctx_proxy.populate(name, rows)
+            definition('ctx.populate', function (reject) {
+                const name = string('ctx.populate', table, reject)
+                if (!Array.isArray(rows)) {
+                    reject('the rows must be an array')
+                }
+                ctx_proxy.populate(name, rows)
+            })
         },
         /** Changes the initial data. */
         exec: function (sql, p) {
-            const reject = definition('ctx.exec')
-            ctx_proxy.exec(string('ctx.exec', sql, reject), params('ctx.exec', p, reject))
+            definition('ctx.exec', function (reject) {
+                ctx_proxy.exec(string('ctx.exec', sql, reject), params('ctx.exec', p, reject))
+            })
         },
         /** Defines a named query. */
         query: function (name, sql) {
-            const reject = definition('ctx.query')
-            if (arguments.length > 2) {
-                reject('there is no key option anymore. The identity of a query\'s results is the primary keys'
-                    + ' of its source tables, which it must select')
-            }
-            const queryName = string('ctx.query', name, reject)
-            if (!isString(sql)) {
-                reject('the query must be an SQL string')
-            }
-            ctx_proxy.defineQuery(queryName, String(sql))
+            const count = arguments.length
+            definition('ctx.query', function (reject) {
+                if (count > 2) {
+                    reject('there is no key option anymore. The identity of a query\'s results is the primary keys'
+                        + ' of its source tables, which it must select')
+                }
+                const queryName = string('ctx.query', name, reject)
+                if (!isString(sql)) {
+                    reject('the query must be an SQL string')
+                }
+                ctx_proxy.defineQuery(queryName, String(sql))
+            })
         },
         /** Defines what selecting an event does to the context: SQL, or a function (db, event). */
         effect: function (eventName, sqlOrFunction) {
-            const reject = definition('ctx.effect')
-            const name = string('ctx.effect', eventName, reject)
-            if (isString(sqlOrFunction)) {
-                ctx_proxy.defineEffect(name, String(sqlOrFunction))
-            } else if (typeof sqlOrFunction === 'function') {
-                ctx_proxy.defineEffect(name, null)
-                effectFunctions[name] = sqlOrFunction
-            } else {
-                reject('the effect of ' + name + ' must be an SQL string or a function')
-            }
+            definition('ctx.effect', function (reject) {
+                const name = string('ctx.effect', eventName, reject)
+                if (isString(sqlOrFunction)) {
+                    ctx_proxy.defineEffect(name, String(sqlOrFunction))
+                } else if (typeof sqlOrFunction === 'function') {
+                    ctx_proxy.defineEffect(name, null)
+                    effectFunctions[name] = sqlOrFunction
+                } else {
+                    reject('the effect of ' + name + ' must be an SQL string or a function')
+                }
+            })
         },
         /** The rows of a defined query, or of a read statement. */
         runQuery: function (nameOrSql, p) {
@@ -165,16 +191,17 @@ const ctx = (function () {
          * is removed when its result leaves the context, unless options.endWithContext is false.
          */
         bthread: function (name, queryName, fn, options) {
-            const reject = definition('ctx.bthread')
-            const cbtName = string('ctx.bthread', name, reject)
-            if (!isString(queryName)) {
-                reject('the query of ' + cbtName + ' must be a string')
-            }
-            if (typeof fn !== 'function') {
-                reject('the body of ' + cbtName + ' must be a function')
-            }
-            ctx_proxy.defineCbt(cbtName, String(queryName), !(options && options.endWithContext === false))
-            cbtFunctions[cbtName] = fn
+            definition('ctx.bthread', function (reject) {
+                const cbtName = string('ctx.bthread', name, reject)
+                if (!isString(queryName)) {
+                    reject('the query of ' + cbtName + ' must be a string')
+                }
+                if (typeof fn !== 'function') {
+                    reject('the body of ' + cbtName + ' must be a function')
+                }
+                ctx_proxy.defineCbt(cbtName, String(queryName), !(options && options.endWithContext === false))
+                cbtFunctions[cbtName] = fn
+            })
         },
         /** Whether the result a seed stands for is in the context. */
         isActive: function (seed) {

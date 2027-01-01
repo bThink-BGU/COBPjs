@@ -207,6 +207,11 @@ public final class ContextJsProxy {
         }
     }
 
+    /** Called when a definition call throws, in case what it threw did not record the failure. */
+    public void definitionThrew(String call) {
+        engine.recordThrownDefinition(call);
+    }
+
     /** Raises a misuse that context.js found. Errors thrown by JS itself would not be reported as violations. */
     public void fail(String message) {
         throw new BPjsRuntimeException(message);

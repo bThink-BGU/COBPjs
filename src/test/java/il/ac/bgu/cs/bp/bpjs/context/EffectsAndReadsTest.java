@@ -580,6 +580,39 @@ class EffectsAndReadsTest {
         }
     }
 
+    /** Values that fail when turned into text the usual way. */
+    private static final String[] UNPRINTABLE = {
+            "Object.create(null)",
+            "({toString: function () { throw new Error('no text') }})",
+            "Symbol('s')"};
+
+    @Test
+    void anArgumentThatCannotBeTurnedIntoTextStopsTheStart() {
+        String[][] calls = {
+                {"ctx.schema", "ctx.schema(%s)"},
+                {"ctx.populate", "ctx.populate(%s, [])"},
+                {"ctx.exec", "ctx.exec(%s)"},
+                {"ctx.query", "ctx.query(%s, 'SELECT id FROM room')"},
+                {"ctx.effect", "ctx.effect(%s, 'SELECT 1')"},
+                {"ctx.bthread", "ctx.bthread(%s, 'Occupied', function () {})"}};
+        for (String value : UNPRINTABLE) {
+            for (String[] call : calls) {
+                String definition = String.format(call[1], value);
+                String message = startFailure("try { " + definition + " } catch (e) { }");
+
+                assertTrue(message.contains("a call to " + call[0] + " failed: " + call[0]),
+                        definition + ": " + message);
+            }
+        }
+    }
+
+    @Test
+    void aDefinitionThatThrowsWhileReadingItsArgumentsStopsTheStart() {
+        String message = startFailure("try { ctx.bthread('c', 'Occupied', function () {},"
+                + " {get endWithContext() { throw new Error('no option') }}) } catch (e) { }");
+
+        assertTrue(message.contains("a call to ctx.bthread failed: ctx.bthread"), message);
+    }
     /** The misuse is a violation when verified, and reaches the listener's error when run. */
     private static void assertMisuseIsAViolation(String misuse, String messagePart) {
         TestSupport.Outcomes outcomes = runAndVerify(DAL, bthread("bt",
