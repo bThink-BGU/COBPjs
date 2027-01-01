@@ -1005,6 +1005,113 @@ class EffectsAndReadsTest {
                 bthread("bt", "sync({request: Event('add')})"))));
     }
 
+    private static final String NUMBERS = String.join("\n",
+            "ctx.schema(`CREATE TABLE t(id INT PRIMARY KEY, n INT)`)",
+            "ctx.populate('t', [{id: 1, n: 1}])");
+
+    /** The use of the parameters is a violation, which says that the value is undefined. */
+    private static void assertUndefinedIsRefused(String effect, String request) {
+        TestSupport.Outcomes outcomes = runAndVerify(NUMBERS, effect, bthread("bt", request));
+
+        outcomes.assertAgree();
+        assertTrue(outcomes.verification.isViolationFound(), "no violation for " + effect + " " + request);
+        assertTrue(outcomes.errors.get(0).getMessage().contains("undefined value"),
+                outcomes.errors.get(0).getMessage());
+    }
+
+    @Test
+    void anUndefinedParameterOfAnSqlEffectIsAnError() {
+        assertUndefinedIsRefused("ctx.effect('set', `UPDATE t SET n = :n`)",
+                "sync({request: Event('set', {n: undefined})})");
+        assertUndefinedIsRefused("ctx.effect('set', `UPDATE t SET n = :a.n`)",
+                "sync({request: Event('set', {a: {n: undefined}})})");
+    }
+
+    @Test
+    void anUndefinedParameterOfAReadIsAnError() {
+        assertUndefinedIsRefused("", "ctx.runQuery('SELECT * FROM t WHERE n = :n', {n: undefined})");
+    }
+
+    @Test
+    void anUndefinedParameterOfDbExecIsAnError() {
+        assertUndefinedIsRefused("ctx.effect('set', function (db) { db.exec('UPDATE t SET n = :n', {n: undefined}) })",
+                "sync({request: Event('set')})");
+    }
+
+    @Test
+    void anUndefinedParameterOfCtxExecStopsTheStart() {
+        String message = startFailure("try { ctx.exec('DELETE FROM room WHERE id = :n', {n: undefined}) }"
+                + " catch (e) { }");
+
+        assertTrue(message.contains("undefined value"), message);
+    }
+
+    @Test
+    void anInheritedPropertyIsAParameter() {
+        TestSupport.Outcomes outcomes = runAndVerify(NUMBERS,
+                "ctx.effect('set', `UPDATE t SET n = :n + :a.m`)",
+                bthread("bt",
+                        "const inherited = Object.create({n: 9, get m() { return 1 }})",
+                        "sync({request: Event('set', {n: inherited.n, a: inherited})})",
+                        "const data = Object.create({n: 9, a: Object.create({m: 1})})",
+                        "sync({request: Event('set', data)})",
+                        "bp.ASSERT(ctx.runQuery('SELECT * FROM t WHERE n = :n + 1', data).length == 1, 'read')"));
+
+        outcomes.assertAgree();
+        assertEquals(List.of("set", "set"), outcomes.runEvents);
+        assertFalse(outcomes.verification.isViolationFound(),
+                () -> outcomes.verification.getViolation().orElseThrow().describe());
+    }
+
+    @Test
+    void stateOutsideTheContextIsRejectedAfterALiteralOrAQuotedName() {
+        String[] reads = {
+                "SELECT id FROM room WHERE id = 'a' AND _ROWID_ > 0",
+                "SELECT 'x' AS x, _ROWID_ AS r FROM room",
+                "SELECT \"id\", _ROWID_ AS r FROM room"};
+        for (String read : reads) {
+            assertMisuseIsAViolation("ctx.runQuery(" + jsString(read) + ")", "_ROWID_");
+        }
+        String effect = startFailure("ctx.effect('bad', "
+                + jsString("DELETE FROM room WHERE id = 'a' AND _ROWID_ = 1") + ")");
+        assertTrue(effect.contains("_ROWID_"), effect);
+        String view = startFailure("try { ctx.schema("
+                + jsString("CREATE VIEW v AS SELECT 'q' AS q, _ROWID_ AS r FROM room") + ") } catch (e) { }");
+        assertTrue(view.contains("_ROWID_"), view);
+    }
+
+    @Test
+    void aDeltaTableWrittenWithANoBreakSpaceIsRejected() {
+        assertMisuseIsAViolation("ctx.runQuery('SELECT id FROM FINAL\u00a0TABLE(UPDATE room SET occupied = TRUE)')",
+                "FINAL TABLE");
+    }
+
+    /** An event with a member of its own. */
+    public static final class RoomEvent extends BEvent {
+        private static final long serialVersionUID = 1L;
+
+        RoomEvent() {
+            super("set");
+        }
+
+        public String getRoom() {
+            return "r1";
+        }
+    }
+
+    @Test
+    void aFunctionEffectSeesTheMembersOfAnEventSubclass() {
+        BProgram bprog = program(DAL,
+                "ctx.effect('set', function (db, e) {",
+                "  db.exec('UPDATE room SET occupied = TRUE WHERE id = :id', {id: String(e.getRoom())})",
+                "})",
+                bthread("bt", "sync({waitFor: bp.EventSet('set', function (e) { return e.name == 'set' })})",
+                        "sync({request: Event('n=' + ctx.runQuery('Occupied').length)})"));
+        bprog.enqueueExternalEvent(new RoomEvent());
+
+        assertEquals(List.of("set", "n=1"), run(bprog));
+    }
+
     @Test
     void installingTwiceIsRejected() {
         BProgram bprog = program(DAL);

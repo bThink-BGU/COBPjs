@@ -70,6 +70,28 @@ class SqlTextTest {
     }
 
     @Test
+    void aLiteralOrAQuotedNameDoesNotHideWhatFollowsIt() {
+        for (String sql : new String[]{
+                "SELECT id FROM t WHERE s='a' AND _ROWID_ > 0",
+                "SELECT 'x' AS x, _ROWID_ AS r FROM t",
+                "SELECT \"ID\", _ROWID_ AS r FROM t",
+                "DELETE FROM t WHERE s='a' AND _ROWID_=1",
+                "CREATE VIEW v AS SELECT 'q' AS q, _ROWID_ AS r FROM t"}) {
+            assertEquals("_ROWID_", SqlText.stateOutsideContext(sql), sql);
+        }
+        assertNull(SqlText.stateOutsideContext("SELECT id AS \"a@b\" FROM t"));
+        assertNull(SqlText.stateOutsideContext("SELECT '_ROWID_', 'a' AS x FROM t"));
+        assertEquals("the session variable @v", SqlText.stateOutsideContext("SELECT 'a', @v"));
+        assertEquals("NEW TABLE", SqlText.stateOutsideContext("SELECT 'a' FROM NEW TABLE (DELETE FROM t)"));
+    }
+
+    @Test
+    void readsANoBreakSpaceAsSpaceBeforeADeltaTable() {
+        assertEquals("FINAL TABLE", SqlText.stateOutsideContext("SELECT n FROM FINAL\u00a0TABLE(UPDATE t SET n=77)"));
+        assertEquals("OLD TABLE", SqlText.stateOutsideContext("SELECT n FROM OLD TABLE\u00a0(DELETE FROM t)"));
+    }
+
+    @Test
     void detectsOrderBy() {
         assertTrue(SqlText.hasOrderBy("select * from t order  by a"));
         assertTrue(SqlText.hasOrderBy("select * from t ORDER /* c */\n BY a"));

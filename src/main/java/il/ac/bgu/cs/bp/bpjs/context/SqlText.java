@@ -31,7 +31,7 @@ final class SqlText {
     }
 
     private static final Pattern DELTA_TABLE = Pattern.compile(
-            "(?<!\\p{javaJavaIdentifierPart})(final|new|old)\\s+table\\s*\\(", Pattern.CASE_INSENSITIVE);
+            "(?<!\\p{javaJavaIdentifierPart})(final|new|old)[\\s\\p{Z}]+table[\\s\\p{Z}]*\\(", Pattern.CASE_INSENSITIVE);
 
     private SqlText() {
     }
@@ -189,7 +189,7 @@ final class SqlText {
                 return "_ROWID_";
             } else {
                 // what is in a literal or a comment is not used, and a comment separates words
-                code.append(segment.kind == Kind.COMMENT ? " " : "\"");
+                code.append(segment.kind == Kind.COMMENT ? " " : "?");
             }
         }
         int variable = code.indexOf("@");

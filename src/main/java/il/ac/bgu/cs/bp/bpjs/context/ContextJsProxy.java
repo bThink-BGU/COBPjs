@@ -131,7 +131,8 @@ public final class ContextJsProxy {
     private static Object property(Object object, String name) {
         // a map that JS code was given is wrapped
         Object unwrapped = object instanceof Wrapper ? ((Wrapper) object).unwrap() : object;
-        if (unwrapped instanceof Map) {
+        // a plain JS object is a Map too, but only JS lookup sees what it inherits and what is undefined
+        if (unwrapped instanceof Map && !(unwrapped instanceof Scriptable)) {
             Map<?, ?> map = (Map<?, ?>) unwrapped;
             return map.containsKey(name) ? map.get(name) : Scriptable.NOT_FOUND;
         }
