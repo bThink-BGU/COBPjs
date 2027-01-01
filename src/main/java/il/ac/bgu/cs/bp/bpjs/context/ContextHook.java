@@ -8,6 +8,8 @@ import il.ac.bgu.cs.bp.bpjs.model.HookContext;
 import il.ac.bgu.cs.bp.bpjs.model.SyncSnapshotHook;
 import org.mozilla.javascript.Context;
 import org.mozilla.javascript.Function;
+import org.mozilla.javascript.NativeArray;
+import org.mozilla.javascript.NativeObject;
 import org.mozilla.javascript.Scriptable;
 import org.mozilla.javascript.ScriptableObject;
 
@@ -126,7 +128,10 @@ final class ContextHook implements SyncSnapshotHook {
     private static void callJs(ContextEngine.EffectSession session, BEvent selected, Scriptable globalScope) {
         // The effect gets a copy of the event: the event itself is part of b-threads' sync statements and of
         // stored states, which must not change with what the effect does to it.
-        Object data = call(globalScope, "__cobp_copy__", selected.getData());
+        Object data = selected.getData();
+        if (data instanceof NativeObject || data instanceof NativeArray) {
+            data = call(globalScope, "__cobp_copy__", data);
+        }
         call(globalScope, "__cobp_effect__",
                 selected.getName(),
                 Context.javaToJS(new EffectDbProxy(session), globalScope),
