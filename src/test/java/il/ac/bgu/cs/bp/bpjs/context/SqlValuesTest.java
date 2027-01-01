@@ -2,6 +2,7 @@ package il.ac.bgu.cs.bp.bpjs.context;
 
 import org.junit.jupiter.api.Test;
 import org.mozilla.javascript.Undefined;
+import org.mozilla.javascript.Wrapper;
 
 import java.math.BigDecimal;
 import java.util.Arrays;
@@ -48,6 +49,29 @@ class SqlValuesTest {
         assertNull(SqlValues.fromJs(null));
         assertThrows(IllegalArgumentException.class, () -> SqlValues.fromJs(Undefined.instance));
         assertThrows(IllegalArgumentException.class, () -> SqlValues.fromJs(new Object()));
+    }
+
+    /** A Java value as Rhino hands it to JS code. */
+    private static Object wrapped(Object value) {
+        return SqlValues.fromJs((Wrapper) () -> value);
+    }
+
+    @Test
+    void wrappedJavaValuesBecomeParameters() {
+        assertEquals("a", wrapped("a"));
+        assertEquals("c", wrapped('c'));
+        assertEquals("d", SqlValues.fromJs('d'));
+        assertEquals(true, wrapped(Boolean.TRUE));
+        assertEquals(3L, wrapped((byte) 3));
+        assertEquals(3L, wrapped((short) 3));
+        assertEquals(3L, wrapped(3));
+        assertEquals(1L << 60, wrapped(1L << 60));
+        assertEquals(1.5, wrapped(1.5f));
+        assertEquals(2.5, wrapped(2.5));
+        for (Object other : new Object[]{new Object(), new BigDecimal("1.5"), new java.util.Date(0)}) {
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> wrapped(other));
+            assertTrue(e.getMessage().contains("cannot be used in SQL"), e.getMessage());
+        }
     }
 
     @Test

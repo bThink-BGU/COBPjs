@@ -1113,6 +1113,26 @@ class EffectsAndReadsTest {
     }
 
     @Test
+    void aJavaStringIsAParameterOfDbExec() {
+        BProgram bprog = program(DAL,
+                "ctx.effect('r2', function (db, e) {",
+                "  db.exec('UPDATE room SET occupied = TRUE WHERE id = :n', {n: e.name})",
+                "})",
+                bthread("bt", "sync({request: Event('r2')})",
+                        "sync({request: Event(String(ctx.runQuery('Occupied')[0].id))})"));
+
+        assertEquals(List.of("r2", "r2"), run(bprog));
+    }
+
+    @Test
+    void aJavaStringIsAParameterOfRunQuery() {
+        assertEquals(List.of("r1", "got r1"), runWithDal(bthread("bt",
+                "const e = sync({request: Event('r1')})",
+                "const rs = ctx.runQuery('SELECT id FROM room WHERE id = :n', {n: e.name})",
+                "sync({request: Event('got ' + rs[0].id)})")));
+    }
+
+    @Test
     void installingTwiceIsRejected() {
         BProgram bprog = program(DAL);
 

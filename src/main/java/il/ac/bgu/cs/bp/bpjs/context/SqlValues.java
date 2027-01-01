@@ -1,6 +1,7 @@
 package il.ac.bgu.cs.bp.bpjs.context;
 
 import org.mozilla.javascript.Undefined;
+import org.mozilla.javascript.Wrapper;
 
 import java.math.BigDecimal;
 import java.util.Comparator;
@@ -63,10 +64,17 @@ final class SqlValues {
 
     /** A Rhino value as a JDBC parameter. */
     static Object fromJs(Object jsValue) {
+        // Rhino wraps a Java value that JS code was given, such as an event's name
+        if (jsValue instanceof Wrapper) {
+            Object java = ((Wrapper) jsValue).unwrap();
+            if (isJavaParameter(java)) {
+                return fromJs(java);
+            }
+        }
         if (jsValue == null || jsValue instanceof Boolean) {
             return jsValue;
         }
-        if (jsValue instanceof CharSequence) {
+        if (jsValue instanceof CharSequence || jsValue instanceof Character) {
             return jsValue.toString();
         }
         if (jsValue instanceof Long || jsValue instanceof Integer) {
@@ -84,6 +92,13 @@ final class SqlValues {
             throw new IllegalArgumentException("An undefined value cannot be used in SQL");
         }
         throw new IllegalArgumentException("A value of type " + jsValue.getClass().getName() + " cannot be used in SQL");
+    }
+
+    /** The Java types that are parameters like their JS counterparts. */
+    private static boolean isJavaParameter(Object value) {
+        return value instanceof String || value instanceof Character || value instanceof Boolean
+                || value instanceof Byte || value instanceof Short || value instanceof Integer
+                || value instanceof Long || value instanceof Float || value instanceof Double;
     }
 
     private static int compare(Object a, Object b) {
