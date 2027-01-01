@@ -4,19 +4,19 @@
 
 Version 0.7.0 of COBPjs is built from source. The releases up to 0.6.15, including those on JitPack, have an earlier API (see [Migrating from the old API](migration.md)).
 
-Building and using it needs Java 25 or later (the current long-term-support release). Building also needs Maven, and the BPjs build `0.15.0-cobp-hook` (branch `cobp-sync-snapshot-hook` of BPjs) installed in your local Maven repository, until that hook is part of a BPjs release.
+Building and using it needs Java 25 or later (the current long-term-support release). Building also needs Maven, and the BPjs build `0.15.0-cobp-step` (branch `cobp-strategy-step` of BPjs) installed in your local Maven repository, until its event step is part of a BPjs release.
 
 ## Install the BPjs build
 
 ```powershell
-git clone -b cobp-sync-snapshot-hook https://github.com/bThink-BGU/BPjs.git
+git clone -b cobp-strategy-step https://github.com/bThink-BGU/BPjs.git
 cd BPjs
 mvn install "-Dmaven.test.skip=true"
 ```
 
-This installs `0.15.0-cobp-hook`, without running BPjs's tests.
+This installs `0.15.0-cobp-step`, without running BPjs's tests.
 
-The `Build and test` workflow of the COBPjs repository installs it the same way and then runs the tests, on every pull request to `develop` and on every merge into it. The release and JitPack workflows do not install it, so they cannot build until the hook is part of a BPjs release.
+The `Build and test` workflow of the COBPjs repository installs it the same way and then runs the tests, on every pull request to `develop` and on every merge into it. The release and JitPack workflows do not install it, so they cannot build until its event step is part of a BPjs release.
 
 ## Build COBPjs and add the dependency
 

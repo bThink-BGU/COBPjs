@@ -7,7 +7,7 @@ The library gives a program the object `ctx`, and gives function effects the obj
 | Calls | Where |
 |-------|-------|
 | `ctx.schema`, `ctx.populate`, `ctx.exec`, `ctx.query`, `ctx.effect`, `ctx.bthread` | Only at the top level of the program, before it starts. Not in a b-thread or an effect. |
-| `ctx.runQuery`, `ctx.isActive`, `ctx.freeze` | In b-threads and function effects. Not in top-level code. |
+| `ctx.runQuery`, `ctx.isActive`, `ctx.freeze` | In b-threads, interrupt handlers and function effects. Not in top-level code. |
 | `db.query`, `db.exec` | In a function effect only. |
 
 ## Errors

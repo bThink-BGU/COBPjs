@@ -51,10 +51,10 @@ The [tutorial](https://bthink-bgu.github.io/COBPjs/tutorial/) builds a fuller ve
 
 ## Getting started
 
-COBPjs 0.7.0 is built from source. It needs Java 25 or later, Maven, and the BPjs build `0.15.0-cobp-hook` (branch `cobp-sync-snapshot-hook` of BPjs) in your local Maven repository, until that hook is part of a BPjs release:
+COBPjs 0.7.0 is built from source. It needs Java 25 or later, Maven, and the BPjs build `0.15.0-cobp-step` (branch `cobp-strategy-step` of BPjs) in your local Maven repository, until its event step is part of a BPjs release:
 
 ```powershell
-git clone -b cobp-sync-snapshot-hook https://github.com/bThink-BGU/BPjs.git
+git clone -b cobp-strategy-step https://github.com/bThink-BGU/BPjs.git
 cd BPjs
 mvn install "-Dmaven.test.skip=true"
 ```
