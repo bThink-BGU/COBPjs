@@ -282,7 +282,6 @@ public final class ContextEngine implements AutoCloseable {
         return locked(() -> queries.containsKey(name));
     }
 
-
     /** In definition order. */
     Collection<CbtDef> cbts() {
         return locked(() -> Collections.unmodifiableList(new ArrayList<>(cbts.values())));

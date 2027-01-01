@@ -758,7 +758,6 @@ class ContextEngineTest {
         assertTrue(engine.cbtsOf("Other").isEmpty());
     }
 
-
     @Test
     void adoptReturnsTheCanonicalInstance() throws IOException, ClassNotFoundException {
         ContextImage image = engine.start();
