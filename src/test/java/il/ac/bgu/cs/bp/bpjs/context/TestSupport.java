@@ -21,6 +21,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.stream.Collectors;
 
 /** Builds and runs b-programs that use the context. */
@@ -73,6 +75,40 @@ final class TestSupport {
             throw new AssertionError("One error was expected, but got " + errors);
         }
         return errors.get(0);
+    }
+
+    /**
+     * Runs a program as BProgramRunner does, without external events, and returns the snapshot after the last
+     * event, which a run does not give: when no b-thread is left, the event selection strategy is not asked
+     * about it. The selected events are added to the list. Fails on an error or a failed assertion.
+     */
+    static BProgramSyncSnapshot runToLastSnapshot(BProgram bprog, List<BEvent> events) {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            BProgramSyncSnapshot current = bprog.setup().start(executor, bprog.getStorageModificationStrategy());
+            while (current.isStateValid() && !current.noBThreadsLeft()) {
+                Set<BEvent> selectable = bprog.getEventSelectionStrategy().selectableEvents(current);
+                if (selectable.isEmpty()) {
+                    break;
+                }
+                Optional<EventSelectionResult> selected =
+                        bprog.getEventSelectionStrategy().select(current, selectable);
+                if (selected.isEmpty()) {
+                    break;
+                }
+                events.add(selected.get().getEvent());
+                current = current.triggerEvent(selected.get().getEvent(), executor, List.of(),
+                        bprog.getStorageModificationStrategy());
+            }
+            if (!current.isStateValid()) {
+                throw new AssertionError("The run failed an assertion: " + current.getViolationTag().getMessage());
+            }
+            return current;
+        } catch (InterruptedException e) {
+            throw new AssertionError(e);
+        } finally {
+            executor.shutdown();
+        }
     }
 
     private static void run(BProgram bprog, List<BEvent> events, List<Exception> errors,

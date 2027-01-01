@@ -83,7 +83,7 @@ class LiveCopiesTest {
         assertFalse(result.isViolationFound(), () -> result.getViolation().orElseThrow().describe());
     }
 
-    /** Keeps the names of the b-threads at each selection, since BPjs changes a snapshot it triggers. */
+    /** Keeps the names of the live copies at each selection. */
     private static final class NameRecorder extends SimpleEventSelectionStrategy {
         private final List<String> events = new ArrayList<>();
         private final List<List<String>> names = new ArrayList<>();

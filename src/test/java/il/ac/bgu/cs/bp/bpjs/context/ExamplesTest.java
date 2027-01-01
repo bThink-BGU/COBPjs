@@ -67,27 +67,17 @@ class ExamplesTest {
         return bprog;
     }
 
-    /**
-     * Selects as its superclass does, up to a number of events, and keeps the names of the live copies and the
-     * last snapshot it was asked about.
-     */
+    /** Selects as its superclass does, up to a number of events, and keeps the names of the live copies. */
     private static final class Recorder extends SimpleEventSelectionStrategy {
         private final int limit;
         private final Set<String> liveCopies = new TreeSet<>();
         private int selected;
-        private BProgramSyncSnapshot last;
 
         Recorder(long seed, int limit) {
             super(seed);
             this.limit = limit;
         }
 
-        /** Also asked about the last snapshot of a run, from which nothing can be selected. */
-        @Override
-        public Set<BEvent> selectableEvents(BProgramSyncSnapshot bpss) {
-            last = bpss;
-            return super.selectableEvents(bpss);
-        }
 
         @Override
         public Optional<EventSelectionResult> select(BProgramSyncSnapshot bpss, Set<BEvent> selectableEvents) {
@@ -110,7 +100,9 @@ class ExamplesTest {
 
             ByteArrayOutputStream log = new ByteArrayOutputStream();
 
-            List<BEvent> events = capturing(log, () -> runEvents(bprog));
+            List<BEvent> events = new ArrayList<>();
+            // not a run by BProgramRunner, which gives no way to read the context after the last event
+            BProgramSyncSnapshot end = capturing(log, () -> TestSupport.runToLastSnapshot(bprog, events));
 
             List<String> trace = events.stream()
                     .map(e -> e.getData() == null ? e.getName() : e.getName() + " " + e.getData())
@@ -127,7 +119,7 @@ class ExamplesTest {
             String printed = log.toString(StandardCharsets.UTF_8);
             assertTrue(printed.contains("entity with id \"a5\": {id: a5, hahaData: 5, ownerName: Alice}"), printed);
             // doB marks the rows with hahaData smaller than 5 first, so a5 is done only if doB came before a3 was
-            ContextImage image = (ContextImage) recorder.last.getDataStore().get(ContextBProgram.STORE_KEY);
+            ContextImage image = (ContextImage) end.getDataStore().get(ContextBProgram.STORE_KEY);
             List<List<Object>> done = bprog.getEngine()
                     .select(image, "SELECT id, done FROM b ORDER BY id", ParamSource.NONE).rows().stream()
                     .map(List::of)
