@@ -190,17 +190,69 @@ class ContextEngineTest {
                 {"CREATE ROLE r", "CREATE ROLE"},
                 {"CREATE USER u PASSWORD 'x'", "CREATE USER"},
                 {"CREATE AGGREGATE a FOR 'x.Y'", "CREATE AGGREGATE"},
-                {"CREATE OR REPLACE FORCE DOMAIN d AS INT", "CREATE DOMAIN"},
+                {"CREATE OR REPLACE FORCE DOMAIN d AS INT", "CREATE OR REPLACE FORCE DOMAIN"},
                 {"CREATE /* c */ DOMAIN d AS INT", "CREATE DOMAIN"},
                 {"/* CREATE TABLE */ CREATE -- TABLE\n DOMAIN d AS INT", "CREATE DOMAIN"},
                 {"CREATE/**/DOMAIN d AS INT", "CREATE DOMAIN"},
-                {"CREATE MATERIALIZED VIEW m AS SELECT * FROM piece", "CREATE MATERIALIZED VIEW"},
                 {"ALTER SEQUENCE s RESTART WITH 5", "ALTER SEQUENCE"},
                 {"ALTER USER u RENAME TO v", "ALTER USER"}};
         for (String[] c : cases) {
             try (ContextEngine other = new ContextEngine()) {
                 rejected(() -> other.schema(c[0]), "'" + c[1] + "' is not allowed in ctx.schema", allowed);
                 rejected(other::start, "ctx.schema");
+            }
+        }
+    }
+
+    @Test
+    void aSequenceThatTheDatabaseChecksMissIsRejected() {
+        rejected(() -> engine.schema("CREATE SEQUENCE s BELONGS_TO_TABLE; CREATE TABLE t(id INT PRIMARY KEY)"),
+                "CREATE SEQUENCE");
+        rejected(engine::start, "ctx.schema");
+    }
+
+    @Test
+    void aTemporaryTableThatWouldNotBeCreatedIsRejected() {
+        rejected(() -> engine.schema("CREATE TEMPORARY TABLE IF NOT EXISTS piece(id INT PRIMARY KEY)"),
+                "'CREATE TEMPORARY TABLE'");
+        rejected(engine::start, "ctx.schema");
+    }
+
+    @Test
+    void schemaAcceptsTheOtherFormsOfTheAllowedKinds() {
+        engine.schema("CREATE TABLE t(id INT PRIMARY KEY, a INT, b INT, c INT, d INT)");
+        engine.schema("CREATE UNIQUE NULLS DISTINCT INDEX i1 ON t(a); CREATE UNIQUE NULLS NOT DISTINCT INDEX i2 ON t(b);"
+                + "CREATE UNIQUE NULLS ALL DISTINCT INDEX i3 ON t(c);"
+                + "CREATE UNIQUE NULLS DISTINCT HASH INDEX i4 ON t(d)");
+        engine.schema("CREATE OR REPLACE TABLE r(id INT PRIMARY KEY);"
+                + "CREATE OR REPLACE CACHED TABLE r2(id INT PRIMARY KEY)");
+        engine.start();
+    }
+
+    @Test
+    void aMaterializedViewIsRejectedByName() {
+        for (String replace : new String[]{"", "OR REPLACE "}) {
+            try (ContextEngine other = new ContextEngine()) {
+                other.schema("CREATE TABLE t(id INT PRIMARY KEY)");
+                rejected(() -> other.schema("CREATE " + replace + "MATERIALIZED VIEW m AS SELECT id FROM t"),
+                        "'CREATE " + replace + "MATERIALIZED VIEW' is not allowed in ctx.schema",
+                        "does not follow its source tables");
+            }
+        }
+    }
+
+    @Test
+    void aFormOfAnAllowedKindIsNamedByItsOwnWords() {
+        String[][] cases = {
+                {"CREATE HASH UNIQUE INDEX i ON piece(id)", "CREATE HASH UNIQUE INDEX"},
+                {"CREATE FORCE OR REPLACE VIEW v AS SELECT * FROM piece", "CREATE FORCE OR REPLACE VIEW"},
+                {"CREATE CACHED OR REPLACE TABLE x(id INT PRIMARY KEY)", "CREATE CACHED OR REPLACE TABLE"},
+                {"CREATE UNIQUE HASH NULLS DISTINCT INDEX i ON piece(id)", "CREATE UNIQUE HASH NULLS DISTINCT INDEX"}};
+        for (String[] c : cases) {
+            try (ContextEngine other = new ContextEngine()) {
+                BPjsRuntimeException e = rejected(() -> other.schema(c[0]),
+                        "'" + c[1] + "' is not a form that ctx.schema accepts");
+                assertFalse(e.getMessage().contains("not allowed"), e.getMessage());
             }
         }
     }

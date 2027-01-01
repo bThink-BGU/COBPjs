@@ -137,21 +137,27 @@ public final class ContextEngine implements AutoCloseable {
         define("ctx.schema", () -> {
             require(sql, "ctx.schema", "sql");
             requireContextStateOnly(sql);
+            /* why the first statement that only the database may let through is refused, if it does */
+            String refusal = null;
             for (String statement : SqlText.splitStatements(sql)) {
                 String keyword = SqlText.firstKeyword(statement);
                 if (!SCHEMA_KEYWORDS.contains(keyword)) {
                     throw new BPjsRuntimeException("'" + keyword + "' is not allowed in ctx.schema:"
                             + " only CREATE and ALTER statements define a schema");
                 }
-                String kind = SqlText.disallowedSchemaKind(statement);
-                if (kind != null) {
-                    throw new BPjsRuntimeException("'" + kind + "' is not allowed in ctx.schema: only CREATE TABLE,"
-                            + " CREATE INDEX, CREATE VIEW, ALTER TABLE, ALTER INDEX and ALTER VIEW statements"
-                            + " are");
+                if (!SqlText.isSchemaStatement(statement)) {
+                    if (!SqlText.isLeftToTheDatabase(statement)) {
+                        throw new BPjsRuntimeException(SqlText.schemaRefusal(statement));
+                    }
+                    if (refusal == null) {
+                        refusal = SqlText.schemaRefusal(statement);
+                    }
                 }
             }
             db.executeDdl(sql);
-        });
+            if (refusal != null) {
+                throw new BPjsRuntimeException(refusal);
+            }        });
     }
 
     public void populate(String table, List<Map<String, Object>> rows) {

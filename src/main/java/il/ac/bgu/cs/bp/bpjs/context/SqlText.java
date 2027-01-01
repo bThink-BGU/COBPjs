@@ -38,19 +38,26 @@ final class SqlText {
             "(?<!\\p{javaJavaIdentifierPart})(final|new|old)" + SPACE + "+table" + SPACE + "*\\(", Pattern.CASE_INSENSITIVE);
 
     /** The leading words of the statements that may define a schema. */
-    private static final Pattern SCHEMA_STATEMENT = Pattern.compile("(CREATE ((CACHED|MEMORY) )?TABLE"
-            + "|CREATE (UNIQUE )?((HASH|SPATIAL) )?INDEX|CREATE (OR REPLACE )?(FORCE )?VIEW"
+    private static final Pattern SCHEMA_STATEMENT = Pattern.compile("(CREATE (OR REPLACE )?((CACHED|MEMORY) )?TABLE"
+            + "|CREATE (UNIQUE (NULLS ((NOT|ALL) )?DISTINCT )?)?((HASH|SPATIAL) )?INDEX"
+            + "|CREATE (OR REPLACE )?(FORCE )?VIEW"
             + "|ALTER (TABLE|INDEX|VIEW))( .*)?");
 
-    /** The leading words of statements that the database rejects itself, with a message that says more. */
-    private static final Pattern REJECTED_BY_THE_DATABASE = Pattern.compile("CREATE (OR REPLACE )?(FORCE )?"
+    /**
+     * The leading words of statements that the database checks for itself, with a message that says more. Such a
+     * statement is refused all the same if the database's check lets it through.
+     */
+    private static final Pattern LEFT_TO_THE_DATABASE = Pattern.compile("CREATE (OR REPLACE )?(FORCE )?"
             + "(SEQUENCE|TRIGGER|SYNONYM|ALIAS"
             + "|((CACHED|MEMORY) )?(((GLOBAL|LOCAL) )?(TEMPORARY|TEMP) (LINKED )?|LINKED )TABLE)( .*)?");
 
     /** Words that may come before the word that names what a statement creates. */
     private static final Set<String> MODIFIERS = Set.of("OR", "REPLACE", "FORCE", "CACHED", "MEMORY", "GLOBAL",
-            "LOCAL", "TEMPORARY", "TEMP", "LINKED", "UNIQUE", "HASH", "SPATIAL");
+            "LOCAL", "TEMPORARY", "TEMP", "LINKED", "UNIQUE", "NULLS", "NOT", "ALL", "DISTINCT", "HASH", "SPATIAL",
+            "MATERIALIZED");
 
+    private static final String SCHEMA_KINDS =
+            "CREATE TABLE, CREATE INDEX, CREATE VIEW, ALTER TABLE, ALTER INDEX and ALTER VIEW";
     private SqlText() {
     }
 
@@ -178,28 +185,43 @@ final class SqlText {
         return words.isEmpty() ? "" : words.get(0).toUpperCase(Locale.ROOT);
     }
 
-    /**
-     * Returns the kind of a CREATE or ALTER statement that may not define a schema, such as
-     * {@code CREATE DOMAIN}; or null if the statement is of an allowed kind, or of one that the database rejects
-     * for a reason of its own.
-     */
-    static String disallowedSchemaKind(String statement) {
-        List<String> words = codeWords(statement).stream()
-                .map(word -> word.toUpperCase(Locale.ROOT))
-                .collect(Collectors.toList());
-        String leading = String.join(" ", words);
-        if (SCHEMA_STATEMENT.matcher(leading).matches() || REJECTED_BY_THE_DATABASE.matcher(leading).matches()) {
-            return null;
-        }
+    /** Whether a CREATE or ALTER statement is of a kind and form that may define a schema. */
+    static boolean isSchemaStatement(String statement) {
+        return SCHEMA_STATEMENT.matcher(String.join(" ", upperCaseWords(statement))).matches();
+    }
+
+    /** Whether the database has a check of its own for a statement that may not define a schema. */
+    static boolean isLeftToTheDatabase(String statement) {
+        return LEFT_TO_THE_DATABASE.matcher(String.join(" ", upperCaseWords(statement))).matches();
+    }
+
+    /** Why a CREATE or ALTER statement may not define a schema, naming it by its leading words. */
+    static String schemaRefusal(String statement) {
+        List<String> words = upperCaseWords(statement);
         int object = 1;
         while (object < words.size() - 1 && MODIFIERS.contains(words.get(object))) {
             object++;
         }
-        // a materialized view is not a view
-        int end = Math.min(words.size(), words.indexOf("MATERIALIZED") == object ? object + 2 : object + 1);
-        return words.get(0) + (words.size() > 1 ? " " + String.join(" ", words.subList(object, end)) : "");
+        List<String> leading = words.subList(0, Math.min(words.size(), object + 1));
+        String name = "'" + String.join(" ", leading) + "'";
+        String kind = leading.get(leading.size() - 1);
+        if (kind.equals("VIEW") && leading.contains("MATERIALIZED")) {
+            return name + " is not allowed in ctx.schema: the content of a materialized view does not follow its"
+                    + " source tables";
+        }
+        if (Set.of("TABLE", "INDEX", "VIEW").contains(kind)) {
+            return name + " is not a form that ctx.schema accepts. It accepts CREATE [OR REPLACE] [CACHED | MEMORY]"
+                    + " TABLE, CREATE [UNIQUE [NULLS [NOT | ALL] DISTINCT]] [HASH | SPATIAL] INDEX,"
+                    + " CREATE [OR REPLACE] [FORCE] VIEW, ALTER TABLE, ALTER INDEX and ALTER VIEW.";
+        }
+        return name + " is not allowed in ctx.schema: only " + SCHEMA_KINDS + " statements are";
     }
 
+    private static List<String> upperCaseWords(String statement) {
+        return codeWords(statement).stream()
+                .map(word -> word.toUpperCase(Locale.ROOT))
+                .collect(Collectors.toList());
+    }
     /** All identifier tokens (keywords included, quoted identifiers included), in lower case. */
     static Set<String> identifiers(String sql) {
         Set<String> result = new LinkedHashSet<>();
