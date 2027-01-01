@@ -35,11 +35,18 @@ class ImageRetentionTest {
         private int selections;
         private WeakReference<ContextImage> early;
         private WeakReference<ContextImage> withId;
-        private WeakReference<ContextImage> last;
+        /** The image of the latest snapshot the run asked about, which after the run is the final one. */
+        private WeakReference<ContextImage> current;
         private long id;
 
         private ImageWatcher(BProgram bprog) {
             this.bprog = bprog;
+        }
+
+        @Override
+        public Set<BEvent> selectableEvents(BProgramSyncSnapshot bpss) {
+            current = new WeakReference<>((ContextImage) bpss.getDataStore().get(ContextBProgram.STORE_KEY));
+            return super.selectableEvents(bpss);
         }
 
         @Override
@@ -51,21 +58,23 @@ class ImageRetentionTest {
                 withId = new WeakReference<>(image);
                 id = ContextBProgram.engineOf(bprog).idOf(image);
             }
-            last = new WeakReference<>(image);
+
             selections++;
             return super.select(bpss, selectableEvents);
         }
     }
 
     private static void collectGarbage(WeakReference<?> reference) {
-        for (int i = 0; i < 50 && reference.get() != null; i++) {
+        // at least one collection, so that what is asserted to be kept has been through one
+        int i = 0;
+        do {
             System.gc();
             try {
                 Thread.sleep(20);
             } catch (InterruptedException e) {
                 throw new IllegalStateException(e);
             }
-        }
+        } while (++i < 50 && reference.get() != null);
     }
 
     @Test
@@ -76,6 +85,8 @@ class ImageRetentionTest {
                 "ctx.effect('tick', `UPDATE counter SET n = n + 1 WHERE id = MOD(:i, 100)`)",
                 "bthread('ticker', function () {",
                 "  for (var i = 0; i < " + EVENTS + "; i++) sync({request: Event('tick', {i: i})})",
+                // the runner asks about the final snapshot only if a b-thread is left
+                "  sync({waitFor: Event('never')})",
                 "})");
         ImageWatcher watcher = bprog.setEventSelectionStrategy(new ImageWatcher(bprog));
 
@@ -83,7 +94,13 @@ class ImageRetentionTest {
         collectGarbage(watcher.early);
 
         assertNull(watcher.early.get(), "an image without an id is still held");
-        assertNotNull(watcher.last.get(), "the current image was dropped");
+        // nothing but the engine, whose database holds it, keeps the image of the final snapshot
+        ContextImage current = watcher.current.get();
+        assertNotNull(current, "the current image was dropped");
+        assertEquals(EVENTS, current.tables().get("counter").rows().stream()
+                .mapToLong(row -> ((Number) row[1]).longValue())
+                .sum(), "the image is not the one after the last effect");
+        assertSame(current, ContextBProgram.engineOf(bprog).adopt(current.with(Set.of())));
         ContextImage kept = ContextBProgram.engineOf(bprog).byId(watcher.id);
         assertNotNull(kept);
         assertSame(kept, watcher.withId.get());
