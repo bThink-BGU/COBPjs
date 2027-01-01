@@ -106,3 +106,24 @@ it reports the failed assertion `A light is on in an empty room`, with the trace
 * [Tutorial](tutorial.md): the example above, step by step.
 * [API reference](reference/api.md) and [SQL rules](reference/sql-rules.md).
 * The [COBP paper](https://www.sciencedirect.com/science/article/pii/S095058492030094X) and the [BPjs project](https://github.com/bThink-BGU/BPjs).
+
+## How to cite
+
+If you use COBPjs or COBP in academic work, please cite the paper:
+
+```bibtex
+@article{cobp,
+title = {Context-Oriented Behavioral Programming},
+journal = {Information and Software Technology},
+volume = {133},
+pages = {106504},
+year = {2021},
+issn = {0950-5849},
+doi = {https://doi.org/10.1016/j.infsof.2020.106504},
+url = {https://www.sciencedirect.com/science/article/pii/S095058492030094X},
+author = {Achiya Elyasaf},
+keywords = {Behavioral programming, Scenario-based programming, Programming paradigm, Context awareness, Context-oriented programming, Context-Oriented Behavioral Programming}
+}
+```
+
+The entry for citing the repository itself is on the [About](about.md#how-to-cite) page.
