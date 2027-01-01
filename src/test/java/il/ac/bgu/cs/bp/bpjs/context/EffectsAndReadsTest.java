@@ -463,6 +463,33 @@ class EffectsAndReadsTest {
         }
     }
 
+    /** Each is a call of db or a read of ctx that throws, in a function effect that catches the error. */
+    @Test
+    void anyCallOfDbOrReadOfCtxThatThrowsFailsTheEffect() {
+        String badString = "Object.create(String.prototype)";
+        String[][] calls = {
+                {"db.exec(" + badString + ")", "db.exec"},
+                {"db.query(" + badString + ")", "db.query"},
+                {"db.query('SELECT 1 AS a, 2 AS a')", "two result columns named 'a'"},
+                {"ctx.runQuery(42)", "ctx.runQuery: the first argument must be a string"},
+                {"ctx.runQuery('SELECT 1 AS a, 2 AS a')", "two result columns named 'a'"},
+                {"ctx.runQuery(" + badString + ")", "ctx.runQuery"},
+                {"ctx.runQuery('Occupied', 5)", "ctx.runQuery"},
+                {"ctx.isActive(5)", "ctx.isActive"},
+                {"ctx.freeze(5)", "ctx.freeze"},
+                {"globalDb.exec('DELETE FROM room')", "db is available only inside an effect function"}};
+        for (String[] call : calls) {
+            String effect = "const globalDb = db\n"
+                    + "ctx.effect('bad', function (db) {\n"
+                    + "  db.exec(\"UPDATE room SET occupied = TRUE\")\n"
+                    + "  try { " + call[0] + " } catch (x) { }\n"
+                    + "})";
+
+            assertRunFailsLeavingContextUnchanged(effect, "bad", call[1]);
+            assertViolationLeavingContextUnchanged(effect, "bad", call[1]);
+        }
+    }
+
     @Test
     void failedAssertionInAnEffectIsAnAssertionViolation() {
         VerificationResult result = verify(program(DAL,

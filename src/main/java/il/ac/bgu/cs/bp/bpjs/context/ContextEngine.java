@@ -79,8 +79,8 @@ public final class ContextEngine implements AutoCloseable {
 
         int exec(String sql, ParamSource params);
 
-        /** A call that was rejected before it reached the session; it throws the failure. */
-        void fail(BPjsRuntimeException failure);
+        /** Takes note of a failed call that the session may not have seen; the first failure is the one kept. */
+        void record(RuntimeException failure);
     }
 
     private static final class QueryDef {
@@ -710,9 +710,12 @@ public final class ContextEngine implements AutoCloseable {
         }
 
         @Override
-        public void fail(BPjsRuntimeException failure) {
-            call(() -> {
-                throw failure;
+        public void record(RuntimeException e) {
+            locked(() -> {
+                if (failure == null) {
+                    failure = e;
+                }
+                return null;
             });
         }
 

@@ -15,6 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /** In the global scope as ctx_proxy: what context.js calls. */
 public final class ContextJsProxy {
@@ -62,6 +63,10 @@ public final class ContextJsProxy {
 
     /** Whether the result a seed stands for is in the context. */
     public boolean isActive(Object seed) {
+        return failingTheEffect(() -> inContext(seed));
+    }
+
+    private boolean inContext(Object seed) {
         if (!(seed instanceof SeedRow)) {
             throw new BPjsRuntimeException("ctx.isActive: the argument must be the seed of a live copy, not "
                     + seed);
@@ -71,6 +76,10 @@ public final class ContextJsProxy {
 
     /** A row with the current values of a seed, which keeps them. */
     public Object freeze(Object seedOrRow) {
+        return failingTheEffect(() -> frozen(seedOrRow));
+    }
+
+    private Object frozen(Object seedOrRow) {
         if (seedOrRow instanceof ValueRow) {
             return seedOrRow;
         }
@@ -83,6 +92,10 @@ public final class ContextJsProxy {
     }
 
     public Object runQuery(String nameOrSql, Object jsParamsOrNull) {
+        return failingTheEffect(() -> read(nameOrSql, jsParamsOrNull));
+    }
+
+    private Object read(String nameOrSql, Object jsParamsOrNull) {
         // refused even if the result is cached, which depends on what was read before
         if (ContextAccess.isApplyingSqlEffect()) {
             engine.refuseReadInSqlEffect();
@@ -214,7 +227,32 @@ public final class ContextJsProxy {
 
     /** Raises a misuse that context.js found. Errors thrown by JS itself would not be reported as violations. */
     public void fail(String message) {
-        throw new BPjsRuntimeException(message);
+        BPjsRuntimeException failure = new BPjsRuntimeException(message);
+        recordInEffect(failure);
+        throw failure;
+    }
+
+    /** Called when a call of db or a read of ctx throws, in case what it threw did not record the failure. */
+    public void effectCallThrew(String call) {
+        recordInEffect(new BPjsRuntimeException(call + ": the call threw an error"));
+    }
+
+    /** Makes a call of db or a read of ctx, and records its failure for the function effect that runs. */
+    static <T> T failingTheEffect(Supplier<T> call) {
+        try {
+            return call.get();
+        } catch (RuntimeException e) {
+            recordInEffect(e);
+            throw e;
+        }
+    }
+
+    /** A function effect fails although it catches the failure; elsewhere nothing is recorded. */
+    private static void recordInEffect(RuntimeException failure) {
+        ContextEngine.EffectSession session = ContextAccess.currentEffectSession();
+        if (session != null) {
+            session.record(failure);
+        }
     }
 
     /** Like {@link #fail}, for a definition that context.js rejects: the program then does not start. */

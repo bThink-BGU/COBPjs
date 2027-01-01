@@ -14,6 +14,9 @@ let __cobp_effect__
  */
 let __cobp_copy__
 
+/** What db is outside function effects. */
+let __cobp_no_db__
+
 /**
  * Starts a live copy of a contextual b-thread.
  * @param {string} liveCopyName
@@ -61,6 +64,23 @@ const ctx = (function () {
             return String(value)
         } catch (e) {
             return 'a value of type ' + typeof value
+        }
+    }
+
+    /**
+     * Makes a call of db or a read of ctx. Inside a function effect, one that throws fails the effect, whatever
+     * it threw and whether or not the function catches it.
+     */
+    function effectCall(name, body) {
+        let done = false
+        try {
+            const result = body()
+            done = true
+            return result
+        } finally {
+            if (!done) {
+                ctx_proxy.effectCallThrew(name)
+            }
         }
     }
 
@@ -112,25 +132,19 @@ const ctx = (function () {
     }
 
     __cobp_effect__ = function (eventName, db, event) {
-        // a wrong argument is a failed call of db, which fails the effect even if the function catches it
-        function rejecting(call) {
-            return function (message) {
-                db.fail(call + ': ' + message)
-            }
-        }
-
         effectFunctions[eventName]({
             query: function (sql, p) {
-                const reject = rejecting('db.query')
-                return db.query(string('db.query', sql, reject), params('db.query', p, reject))
+                return effectCall('db.query', function () {
+                    return db.query(string('db.query', sql), params('db.query', p))
+                })
             },
             exec: function (sql, p) {
-                const reject = rejecting('db.exec')
-                return db.exec(string('db.exec', sql, reject), params('db.exec', p, reject))
+                return effectCall('db.exec', function () {
+                    return db.exec(string('db.exec', sql), params('db.exec', p))
+                })
             }
         }, event)
     }
-
     __cobp_spawn__ = function (liveCopyName, cbtName, seed) {
         const fn = cbtFunctions[cbtName]
         // here bthread is the global function, not ctx.bthread
@@ -138,6 +152,16 @@ const ctx = (function () {
             fn(seed)
         })
     }
+
+    // db outside the function effects that get their own: every call of it fails
+    const noDb = function (name) {
+        return function () {
+            effectCall(name, function () {
+                fail('db is available only inside an effect function')
+            })
+        }
+    }
+    __cobp_no_db__ = Object.freeze({query: noDb('db.query'), exec: noDb('db.exec')})
 
     return Object.freeze({
         /** Defines tables and views: CREATE and ALTER statements. */
@@ -193,7 +217,9 @@ const ctx = (function () {
         },
         /** The rows of a defined query, or of a read statement. */
         runQuery: function (nameOrSql, p) {
-            return ctx_proxy.runQuery(string('ctx.runQuery', nameOrSql), params('ctx.runQuery', p))
+            return effectCall('ctx.runQuery', function () {
+                return ctx_proxy.runQuery(string('ctx.runQuery', nameOrSql), params('ctx.runQuery', p))
+            })
         },
         /**
          * Defines a contextual b-thread: fn(seed) runs as a live copy for every result of the query. The copy
@@ -214,20 +240,17 @@ const ctx = (function () {
         },
         /** Whether the result a seed stands for is in the context. */
         isActive: function (seed) {
-            return ctx_proxy.isActive(seed)
+            return effectCall('ctx.isActive', function () {
+                return ctx_proxy.isActive(seed)
+            })
         },
         /** A row that keeps the current values of a seed. */
         freeze: function (seedOrRow) {
-            return ctx_proxy.freeze(seedOrRow)
+            return effectCall('ctx.freeze', function () {
+                return ctx_proxy.freeze(seedOrRow)
+            })
         }
     })
 })()
 
-const db = Object.freeze({
-    query: function () {
-        ctx_proxy.fail('db is available only inside an effect function')
-    },
-    exec: function () {
-        ctx_proxy.fail('db is available only inside an effect function')
-    }
-})
+const db = __cobp_no_db__

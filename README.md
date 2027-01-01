@@ -184,7 +184,7 @@ In a function effect only:
 * An effect runs once for each selected event that has its name. Events without an effect do not touch the context.
 * A function effect gets its own copy of the event. Changing the event, or the plain objects and arrays in its data, has no effect outside the function; other values, such as rows and seeds, are not copied. An event that is an instance of a Java subclass of `BEvent` and whose data is a plain JS object or array arrives in a function effect as a plain `BEvent` with the same name and a copy of the data, so the subclass's own members are not available there. Only when the data needs no copy is the subclass instance itself passed; an effect must not change it.
 * Effects, `ctx.exec` and `db.exec` accept only `INSERT`, `UPDATE`, `DELETE` and `MERGE` (not `TRUNCATE`).
-* One effect is one transaction. If a statement fails or the function throws, the context is unchanged and the run reports an error; verification reports a violation. A failed statement fails the effect even if the function caught the error.
+* One effect is one transaction. If a statement fails or the function throws, the context is unchanged and the run reports an error; verification reports a violation. Inside a function effect, any call of `db.exec`, `db.query`, `ctx.runQuery`, `ctx.isActive` or `ctx.freeze` that throws fails the effect, whatever the cause, also if the function catches the error.
 * A failed `bp.ASSERT` in a function effect is a failed assertion.
 * Effects must be deterministic: no clock, no random numbers, in JS or in SQL.
 
