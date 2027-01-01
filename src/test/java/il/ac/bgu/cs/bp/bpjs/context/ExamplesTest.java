@@ -196,10 +196,9 @@ class ExamplesTest {
     }
 
     @Test
-    void ticTacToeLauncherWithoutUiTakesTheVerificationResources() throws IOException {
+    void ticTacToeLauncherWithoutUiRunsToAnEndGame() throws IOException {
         try (ContextBProgram bprog = new ContextBProgram(Example.TicTacToeWithoutUI.getResourcesNames())) {
             Example.TicTacToeWithoutUI.initializeBProg(bprog);
-            Example.TicTacToeWithoutUI.addVerificationResources(bprog);
 
             assertEndsTheGame(runEvents(bprog));
         }

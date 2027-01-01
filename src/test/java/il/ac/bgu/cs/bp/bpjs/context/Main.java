@@ -5,14 +5,13 @@ import il.ac.bgu.cs.bp.bpjs.analysis.listeners.PrintDfsVerifierListener;
 import il.ac.bgu.cs.bp.bpjs.execution.BProgramRunner;
 import il.ac.bgu.cs.bp.bpjs.execution.listeners.PrintBProgramRunnerListener;
 
-import java.io.IOException;
 import java.text.MessageFormat;
 
 public class Main {
   private static ContextBProgram bprog;
   private static Example example = Example.TicTacToeWithoutUI;
 
-  public static void main(final String[] args) throws IOException {
+  public static void main(final String[] args) {
     createBProgam(args);
     try (ContextBProgram program = bprog) {
       runProgram();
@@ -51,10 +50,7 @@ public class Main {
     rnr.run();
   }
 
-  private static void verifyProgram() throws IOException {
-    if (example != null) {
-      example.addVerificationResources(bprog);
-    }
+  private static void verifyProgram() {
     var vfr = new DfsBProgramVerifier();
     vfr.setMaxTraceLength(2000);
     vfr.setProgressListener(new PrintDfsVerifierListener());

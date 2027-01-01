@@ -22,10 +22,6 @@ public class TicTacToeGameMain extends JFrame {
       bprog.setWaitForExternalEvents(true);
       JFrame f = new TicTacToeGameMain();
       TTTdisplayGame = new TTTDisplayGame(bprog);
-    } else {
-      bprog.appendSource("ctx.bthread(\"simulate x\", \"Cell.All\", function (cell) {\n" +
-          "  sync({request: Event(\"X\", {i: cell.i, j: cell.j})})\n" +
-          "})");
     }
   }
 
