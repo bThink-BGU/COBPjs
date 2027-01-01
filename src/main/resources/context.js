@@ -170,6 +170,7 @@ const ctx = (function () {
             }
         }, event)
     }
+
     __cobp_spawn__ = function (liveCopyName, cbtName, seed) {
         const fn = cbtFunctions[cbtName]
         // here bthread is the global function, not ctx.bthread
