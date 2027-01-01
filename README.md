@@ -231,7 +231,7 @@ In a function effect only:
 
 ## Running a COBP Program
 
-`ContextBProgram` is a `BProgram` that loads your files from the classpath (for example `src/main/resources`). Close it to release the database.
+`ContextBProgram` is a `BProgram` that loads your files from the classpath (for example `src/main/resources`). Close it to release the database. The database of a b-program that is never closed stays in memory until the JVM exits or, once the b-program was garbage collected, until H2 notices the unused connection while it opens later ones.
 
 ````java
 // the imports for all the Java samples in this README
