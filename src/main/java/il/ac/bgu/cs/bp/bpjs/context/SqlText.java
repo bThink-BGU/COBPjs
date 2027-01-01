@@ -10,12 +10,14 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
- * Pure functions over SQL text, reading it as H2 does: string literals ({@code '...'} and
+ * Pure functions that check and cut SQL text before H2 sees it, as guard rails against mistakes, not a
+ * sandbox. They read the text as H2 does: string literals ({@code '...'} and
  * {@code $$...$$}), quoted identifiers ({@code "..."} and {@code `...`}) and comments
  * ({@code -- ...}, {@code // ...} and nestable {@code /* ... *}{@code /}).
  */
 final class SqlText {
 
+    /** What a segment of SQL text is. */
     enum Kind { CODE, STRING, QUOTED, COMMENT }
 
     /** A stretch of SQL text, from {@code start} (inclusive) to {@code end} (exclusive), delimiters included. */
@@ -75,8 +77,8 @@ final class SqlText {
 
     /**
      * The shapes of number that H2 has: hexadecimal, binary and octal integers, decimal integers, and decimals
-     * with an optional exponent. An integer may end with {@code L}, which for a decimal or hexadecimal one may also be {@code l}. After a leading dot H2 takes an underscore
-     * only once two digits have come before it.
+     * with an optional exponent. An integer may end with {@code L}, which for a decimal or hexadecimal one may
+     * also be {@code l}. After a leading dot H2 takes an underscore only once two digits have come before it.
      */
     private static final Pattern NUMBER = Pattern.compile(
             "0[xX]_?[0-9a-fA-F]++(?:_[0-9a-fA-F]++)*+[lL]?"
@@ -297,12 +299,10 @@ final class SqlText {
     }
 
     /**
-     * The first character with which the text would not be read as H2 reads it, or -1 if there is none: in code,
-     * a control character that H2 skips as a space and Java takes for a part of a word (U+0000 to U+0008 and
-     * U+000E to U+001B); and a brace in code, in a {@code $$...$$} string or in a backtick-quoted name. H2's
-     * layer for the JDBC escape syntax, which alters the text before H2 reads it, does not read those forms
-     * reliably. It leaves the braces of comments, {@code '...'} literals and {@code "..."} names alone, unless a
-     * nested block comment misleads it: see {@link #hasBraceAndNestedBlockComment}.
+     * The first character that would make H2 read the text otherwise than these functions do, or -1: a control
+     * character of code that H2 skips as a space and Java takes for part of a word; or a brace in code, a
+     * {@code $$} string or a backtick name, where H2's layer for the JDBC escape syntax is not reliable. Braces
+     * elsewhere are safe, except as {@link #hasBraceAndNestedBlockComment} tells.
      */
     static int unreadableCharacter(String sql) {
         for (Segment segment : segments(sql)) {
@@ -336,10 +336,9 @@ final class SqlText {
 
     /**
      * The first number or parameter of the text's code that does not stand alone, with what is glued to it, or
-     * null if there is none. H2 ends a number where its digits end, so it reads {@code 2L_ROWID_} as two words,
-     * and after a number or a parameter it starts a dollar-quoted string at {@code $$}. A number has one of the
-     * shapes of {@link #NUMBER} and no letter, digit, {@code _} or {@code $} follows it; no {@code $} follows a
-     * parameter.
+     * null. A number stands alone if it has a shape of {@link #NUMBER} and no letter, digit, {@code _} or
+     * {@code $} follows it; a parameter, if no {@code $} follows it. H2 reads {@code 2L_ROWID_} as two words, and
+     * starts a dollar-quoted string at a {@code $$} that follows a number or a parameter.
      */
     static String gluedToken(String sql) {
         for (Segment segment : segments(sql)) {

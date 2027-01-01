@@ -25,19 +25,11 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 /**
- * A private H2 in-memory database: the working copy of a {@link ContextImage}.
- * <p>
- * Which tables changed is read from H2's per-table modification counter, so changes made by
- * cascades and other indirect means are seen too. A counter also moves on rollback and on failed
- * statements, so a table may be reported dirty although its content did not change.
- * <p>
- * Every table must have a primary key. Identity columns and sequences are rejected: their counters
- * are not part of an image, so ids must be supplied by the program.
- * <p>
- * So that equal images give equal query answers whatever their history (tied rows and LIMIT follow
- * the storage order), after {@link #load} and {@link #readTable} every table is stored in its
- * canonical order: {@link SqlValues#ROW_ORDER} over the primary key columns. For the same reason
- * H2's automatic statistics and its reuse of query plans are switched off.
+ * A private H2 in-memory database, the working copy of a {@link ContextImage}. Tied rows and LIMIT follow the
+ * storage order, so for equal images to give equal answers, {@link #load} and {@link #readTable} store tables in
+ * {@link SqlValues#ROW_ORDER} of their primary keys, and H2's statistics and reuse of query plans are off.
+ * Changed tables are found by H2's modification counters, which see cascades but also move on rollbacks and
+ * failed statements, so a table reported dirty may be unchanged.
  */
 final class ContextDatabase implements AutoCloseable {
 
@@ -75,14 +67,14 @@ final class ContextDatabase implements AutoCloseable {
     }
 
     private final Connection connection;
-    /** The counters, by table name in lower case, as of the last drain or load. */
+    /** The modification counters that changes are measured against, by table name in lower case. */
     private Map<String, Long> baseline = Collections.emptyMap();
     /** Tables found changed before a commit and not yet drained. */
     private final Set<String> pending = new LinkedHashSet<>();
     /** By table name in lower case; null until read, and again after DDL. */
     private Map<String, Table> catalog;
     private boolean closed;
-    /** The statements of the last {@link #executeDdl} that ran to their end. */
+    /** How many statements of the last {@link #executeDdl} ran to their end. */
     private int ddlStatementsRun;
 
     ContextDatabase() {
@@ -100,10 +92,8 @@ final class ContextDatabase implements AutoCloseable {
     /**
      * Runs one or more statements.
      *
-     * @throws IllegalArgumentException if a statement fails, or afterwards a table has no primary key
-     *                                  or there is an identity column, a sequence, an invisible column,
-     *                                  a trigger, a synonym or a user-defined function, or anything else
-     *                                  that is not an ordinary table or a view in the schema PUBLIC.
+     * @throws IllegalArgumentException if a statement fails, or the schema then has something the context does
+     *                                  not support, such as a table without a primary key or a sequence.
      */
     void executeDdl(String sql) {
         checkOpen();
@@ -319,10 +309,9 @@ final class ContextDatabase implements AutoCloseable {
     }
 
     /**
-     * Makes the database content equal to target. Tables whose TableImage is the same object as in
-     * loaded, which must describe what the database holds, are skipped. loaded may be null (reload
-     * everything). Commits, and leaves nothing dirty. The caller's pending changes are committed even if the
-     * load fails; on failure the content is otherwise not changed.
+     * Makes the content equal to target, skipping the tables whose TableImage is the same object in loaded, which
+     * must describe what the database holds; null reloads everything. Commits and leaves nothing dirty. A failed
+     * load changes no content, but still commits the caller's pending changes.
      */
     void load(ContextImage target, ContextImage loaded) {
         checkOpen();

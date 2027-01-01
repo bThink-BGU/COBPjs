@@ -27,12 +27,10 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 /**
- * The context layer's logic. It holds the definitions (schema, initial data, named queries, effects
- * and the queries the contextual b-threads are bound to), applies effects to images, evaluates
- * queries on images, and tells which query results an effect added or removed.
- * <p>
- * Definitions are accepted until {@link #start()}. The database is a working copy that is brought in
- * line with whatever image is needed. All methods are thread safe.
+ * The logic of the context layer: it holds the definitions, applies effects to context images, evaluates
+ * queries on them, and tells which query results an effect added or removed. Definitions are accepted until
+ * {@link #start()}. The database is a working copy, loaded with whatever image is needed; all methods are
+ * thread safe.
  */
 public final class ContextEngine implements AutoCloseable {
 
@@ -85,6 +83,7 @@ public final class ContextEngine implements AutoCloseable {
         int exec(String sql, ParamSource params);
     }
 
+    /** A named query definition. */
     private static final class QueryDef {
         final String name;
         final String sql;
@@ -143,7 +142,7 @@ public final class ContextEngine implements AutoCloseable {
         define("ctx.schema", () -> {
             require(sql, "ctx.schema", "sql");
             requireContextStateOnly(sql);
-            /* why the first statement that only the database may let through is refused, if it does */
+            // thrown only if the database, which may have a better message, accepts the statement
             String refusal = null;
             for (String statement : SqlText.splitStatements(sql)) {
                 String keyword = SqlText.firstKeyword(statement);
@@ -170,8 +169,8 @@ public final class ContextEngine implements AutoCloseable {
                 db.commit();
                 done = true;
             } finally {
-                // H2 commits schema statements at once, so a rollback would not undo them
-                // No rebuild if the first statement failed and left nothing: H2 can do a part of a statement
+                // H2 commits schema statements at once, so a rollback cannot undo them. The script is compared
+                // too, since H2 can do a part of a statement that fails.
                 if (!done && (db.ddlStatementsRun() > 0 || !db.definitionScript().equals(before))) {
                     rebuild();
                 }
@@ -300,7 +299,8 @@ public final class ContextEngine implements AutoCloseable {
 
     /**
      * Applies the effect of eventName in one transaction. The statements of a SQL effect get eventData as
-     * parameters; a JS function effect runs jsBody. Returns image itself when nothing changed.
+     * parameters; a JS function effect runs jsBody. Returns image itself when nothing changed. A failed effect
+     * throws, and changes nothing.
      */
     ContextImage applyEffect(ContextImage image, String eventName, ParamSource eventData, EffectBody jsBody) {
         require(image, "applyEffect", "image");
@@ -373,7 +373,7 @@ public final class ContextEngine implements AutoCloseable {
         });
     }
 
-    /** For every query that has a CBT and reads a table that differs between the two images. */
+    /** One entry for every query that has a contextual b-thread and reads a table that differs. */
     List<QueryChange> changes(ContextImage before, ContextImage after) {
         require(before, "changes", "before");
         require(after, "changes", "after");
@@ -748,6 +748,7 @@ public final class ContextEngine implements AutoCloseable {
         }
     }
 
+    /** The session of one run of a function effect. */
     private final class Session implements EffectSession {
         private boolean valid = true;
         /**
