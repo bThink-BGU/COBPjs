@@ -196,6 +196,50 @@ class ContextDatabaseTest {
         assertEquals(Set.of("parent", "child"), db.drainDirtyTables());
     }
 
+    /**
+     * Runs a statement on the parent of a foreign key with the given action: the child is then dirty and has the
+     * expected rows, and an image of both tables is the same after a reload, also into another database.
+     */
+    private void assertReferentialAction(String action, String statement, List<List<Object>> childRows) {
+        String ddl = "CREATE TABLE parent(id INT PRIMARY KEY);"
+                + "CREATE TABLE child(id INT PRIMARY KEY, parent INT REFERENCES parent(id) " + action + ")";
+        setUp(ddl);
+        insert("INSERT INTO parent VALUES (1), (2)", "INSERT INTO child VALUES (1, 1), (2, 2)");
+        db.drainDirtyTables();
+
+        db.execute(statement, ParamSource.NONE);
+
+        assertEquals(Set.of("parent", "child"), db.drainDirtyTables());
+        db.commit();
+        ContextImage image = db.readAll();
+        assertEquals(childRows, values(image.tables().get("child").rows()));
+        db.load(image, null);
+        assertEquals(image, db.readAll());
+        try (ContextDatabase other = new ContextDatabase()) {
+            other.executeDdl(ddl);
+            other.load(image, null);
+            assertEquals(image, other.readAll());
+        }
+    }
+
+    @Test
+    void onUpdateCascadeMarksReferencingTables() {
+        assertReferentialAction("ON UPDATE CASCADE", "UPDATE parent SET id = 3 WHERE id = 1",
+                List.of(List.of(1L, 3L), List.of(2L, 2L)));
+    }
+
+    @Test
+    void onDeleteSetNullMarksReferencingTables() {
+        assertReferentialAction("ON DELETE SET NULL", "DELETE FROM parent WHERE id = 1",
+                List.of(Arrays.asList(1L, null), List.of(2L, 2L)));
+    }
+
+    @Test
+    void onUpdateSetNullMarksReferencingTables() {
+        assertReferentialAction("ON UPDATE SET NULL", "UPDATE parent SET id = 3 WHERE id = 1",
+                List.of(Arrays.asList(1L, null), List.of(2L, 2L)));
+    }
+
     @Test
     void statementThatChangesNothingLeavesNothingDirty() {
         twoTables();
