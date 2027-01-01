@@ -9,7 +9,7 @@ import il.ac.bgu.cs.bp.bpjs.model.ResourceBProgram;
 /**
  * Whether the verification of the old implementation recognises states it has visited: prints the states and
  * edges of three small programs, and of the first two also without the context layer. Like OldBenchmark, it is
- * compiled and run only in a worktree of the master branch; see README.md next to this file.
+ * compiled and run only in a worktree of the deprecated-master branch; see README.md next to this file.
  */
 public final class OldStateMatching {
 

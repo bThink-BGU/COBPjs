@@ -1,6 +1,6 @@
 /* global ctx, bthread, sync, Event, ROOMS */
 
-// The program of src/test/resources/Benchmark/ring.js in the API of the master branch:
+// The program of src/test/resources/Benchmark/ring.js in the API of the deprecated-master branch:
 // ROOMS rooms, exactly one of them active. Selecting 'advance' moves the activity to the next room.
 
 const rooms = []

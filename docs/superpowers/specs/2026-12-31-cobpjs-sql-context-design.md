@@ -537,6 +537,10 @@ as it stands, the report says so and gives the new numbers alone.
 
 ## 9. Delivery
 
+> Note (2027-01-01): after the work was finished, the branch `sql-context` was
+> renamed `develop` and made the default branch of the repository, and `master`
+> was renamed `deprecated-master`. The text below uses the names of the time.
+
 - COBPjs work happens on a new, empty branch named `sql-context` that shares
   no history with `master`; `master` is not touched. Files worth keeping
   (`pom.xml`, `base.js`, `CliRunner`, the examples to port, the licence, the

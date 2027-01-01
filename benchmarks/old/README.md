@@ -2,7 +2,7 @@
 
 `OldStateMatching.java`, `independent.js` and `cycle.js` check whether the old verification recognises visited
 states. `OldBenchmark.java` and `ring.js` are the counterparts of `src/test/java/.../benchmark/Benchmark.java` and
-`src/test/resources/Benchmark/ring.js` for the implementation on `master` (commit `86f82df` when measured).
+`src/test/resources/Benchmark/ring.js` for the implementation on `deprecated-master` (commit `86f82df` when measured).
 They are not part of the build of this branch. Results are in `docs/benchmarks.md`.
 
 ## Running
@@ -10,7 +10,7 @@ They are not part of the build of this branch. Results are in `docs/benchmarks.m
 From the repository root, in PowerShell:
 
 ```powershell
-git worktree add --detach ..\COBPjs-baseline master
+git worktree add --detach ..\COBPjs-baseline deprecated-master
 cd ..\COBPjs-baseline
 
 # the changes to the old code, listed below
@@ -32,7 +32,7 @@ git worktree remove --force ..\COBPjs-baseline
 
 ## Local changes to the old code
 
-Nothing is committed to `master`.
+Nothing is committed to `deprecated-master`.
 
 - `Tests/BPContextTests.java` is deleted: it refers to a class that is not in the repository.
 - `TicTacToe/verification.js`: the simulated X player requests `Event("X", cell.location)` instead of

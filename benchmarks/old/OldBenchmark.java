@@ -31,7 +31,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
- * The cases of Benchmark on the implementation of the master branch. It is compiled and run only in a
+ * The cases of Benchmark on the implementation of the deprecated-master branch. It is compiled and run only in a
  * worktree of that branch; see README.md next to this file. The settings and the output are those of
  * Benchmark; only the b-program is not closed, since the old one has nothing to close.
  */

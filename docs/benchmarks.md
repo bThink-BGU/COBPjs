@@ -1,6 +1,6 @@
 # Benchmarks: the SQL context against the old implementation
 
-"Old" is `master` (`86f82df`): context entities in the BPjs store, queries as JS predicates. "New" is the
+"Old" is `deprecated-master` (`86f82df`): context entities in the BPjs store, queries as JS predicates. "New" is the
 SQL context at `cd01109`, with the benchmark added on top (no change under `src/main`).
 
 ## Summary
@@ -164,7 +164,7 @@ copy requests `advance` once, and all 10·N events are selected.
 
 ### The causes
 
-Both are in `ContextProxy` on `master`. The b-program holds one instance of it in its global scope (`ctx_proxy`),
+Both are in `ContextProxy` on `deprecated-master`. The b-program holds one instance of it in its global scope (`ctx_proxy`),
 and BPjs copies that scope along with each snapshot, by serialization, under verification. A run does not copy.
 
 - `ContextProxy` does not define `equals` or `hashCode`. Each explored state has its own copy of it, and the
