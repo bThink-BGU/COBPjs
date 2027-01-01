@@ -56,7 +56,7 @@ Defines what selecting an event with this name does. See [Effects](#effects).
 
 * **Arguments:** `eventName`, a string; `sqlOrFunction`, either a string of SQL statements or `function (db, e)`. In the function, `e` is the event: `e.name` and `e.data`.
 * **Returns:** nothing.
-* **Errors:** the event already has an effect (one effect per name); the second argument is neither a string nor a function. Text that the SQL rules reject in any statement ([rejected features](sql-rules.md#rejected) and [braces, control characters and numbers](sql-rules.md#braces-control-characters-and-numbers)) is reported at definition: `ctx.effect` throws, and nothing is defined. The statements of an SQL effect run only when the effect is applied, so other mistakes, such as a statement kind that effects do not accept or an unknown column, are reported then.
+* **Errors:** the event already has an effect (one effect per name); the second argument is neither a string nor a function. In an SQL effect (a string), text that the SQL rules reject in any statement ([rejected features](sql-rules.md#rejected) and [braces, control characters and numbers](sql-rules.md#braces-control-characters-and-numbers)) is reported at definition: `ctx.effect` throws, and nothing is defined. Its statements run only when the effect is applied, so other mistakes, such as a statement kind that effects do not accept or an unknown column, are reported then. The SQL inside a function effect is all checked when the effect runs.
 
 ### `ctx.bthread(name, queryName, fn, options)`
 

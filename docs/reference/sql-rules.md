@@ -60,7 +60,7 @@ ctx.query('Roommates', `
 ## Effects
 
 * Effects, `ctx.exec` and `db.exec` accept only `INSERT`, `UPDATE`, `DELETE` and `MERGE` (not `TRUNCATE`).
-* One effect is one transaction. If an SQL statement of an SQL effect fails, or a function effect throws an error that it does not catch, the context is unchanged. Inside a function effect, a call that throws leaves the context as it was before the call, so a caught error has no further effect.
+* One effect is one transaction. If an SQL statement of an SQL effect fails, or a function effect throws an error that it does not catch, the context is unchanged and the run reports an error; verification reports a violation. Inside a function effect, a call that throws leaves the context as it was before the call, so a caught error has no further effect.
 * Effects must be deterministic: no clock, no random numbers, in JS or in SQL.
 
 ## Rejected
@@ -78,7 +78,7 @@ The last row applies to every statement. The same text inside a string literal o
 
 ### Braces, control characters and numbers
 
-* `{` and `}` are allowed only inside ordinary `'...'` string literals, `"..."` quoted identifiers and comments. They are rejected everywhere else, also in dollar-quoted strings (`$$...$$`) and backtick-quoted names: the JDBC escape syntax, such as `{d '2020-01-01'}`, is not supported (write `DATE '2020-01-01'`).
+* `{` and `}` are allowed only inside ordinary `'...'` string literals, `"..."` quoted identifiers and comments, except a `/* ... */` comment that has another `/*` in it. They are rejected everywhere else, also in such nested comments, also in dollar-quoted strings (`$$...$$`) and backtick-quoted names: the JDBC escape syntax, such as `{d '2020-01-01'}`, is not supported (write `DATE '2020-01-01'`).
 * Also rejected outside string literals, quoted identifiers and comments: the control characters U+0000 to U+0008 and U+000E to U+001B.
 * A number stands alone. H2's forms are accepted: decimal integers and decimals with an optional exponent (`12`, `1.5`, `.5`, `1.`, `1e10`), hexadecimal, binary and octal integers (`0x1F`, `0b101`, `0o17`), `_` between digits (`1_000`) and `L` after an integer (`2L`). No letter, digit, `_` or `$` may follow a number, so `x=1and y=2` is rejected. A parameter (`:name` or `?`) may not be followed by `$`.
 
