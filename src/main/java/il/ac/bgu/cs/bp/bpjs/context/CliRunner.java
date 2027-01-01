@@ -107,7 +107,7 @@ public class CliRunner {
                             Path inFile = Paths.get(arg);
                             println(" [READ] %s", inFile.toAbsolutePath().toString());
                             if (!Files.exists(inFile)) {
-                                println("File %s does not exit", inFile.toAbsolutePath().toString());
+                                println("File %s does not exist", inFile.toAbsolutePath().toString());
                                 System.exit(-2);
                             }
                             try (InputStream in = Files.newInputStream(inFile)) {
