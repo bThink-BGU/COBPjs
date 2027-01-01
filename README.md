@@ -334,6 +334,10 @@ A serialized snapshot normally holds a reference to the context, which only the 
 
 ## Limits and Pitfalls
 
+**SQL checks**
+
+The checks on SQL text exist to catch mistakes: a statement that would keep state outside the context, or change the context outside an effect. They are not a sandbox. They read the text with their own scanner, and SQL written so that H2 reads it differently can get past them; a program that does this is no longer verified soundly. Treat the SQL of a program as you treat its JavaScript: as trusted code.
+
 **Context**
 
 * Interrupt handlers of live copies that ended with their context can read the context as it is after the effect, and the key columns of their seed. `bp.store` is not available there.
