@@ -6,6 +6,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
+import java.sql.Savepoint;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -229,6 +230,26 @@ final class ContextDatabase implements AutoCloseable {
             throw new IllegalStateException("Commit failed: " + e.getMessage(), e);
         }
         baseline = counters();
+    }
+
+    /** A point of the running transaction that {@link #rollbackTo} can return to. */
+    Savepoint savepoint() {
+        checkOpen();
+        try {
+            return connection.setSavepoint();
+        } catch (SQLException e) {
+            throw new IllegalStateException("Cannot set a savepoint: " + e.getMessage(), e);
+        }
+    }
+
+    /** Undoes what was done since the savepoint; the rest of the transaction stays. */
+    void rollbackTo(Savepoint savepoint) {
+        checkOpen();
+        try {
+            connection.rollback(savepoint);
+        } catch (SQLException e) {
+            throw new IllegalStateException("Rollback failed: " + e.getMessage(), e);
+        }
     }
 
     void rollback() {

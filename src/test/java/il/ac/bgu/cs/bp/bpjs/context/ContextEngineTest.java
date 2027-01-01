@@ -165,7 +165,7 @@ class ContextEngineTest {
     @Test
     void execRejectsOtherStatements() {
         rejected(() -> engine.exec("DELETE FROM piece; TRUNCATE TABLE piece", ParamSource.NONE), "TRUNCATE");
-        rejected(engine::start, "ctx.exec", "TRUNCATE");
+        assertEquals(3, content(engine.start()).size());
     }
 
     @Test
@@ -199,7 +199,7 @@ class ContextEngineTest {
         for (String[] c : cases) {
             try (ContextEngine other = new ContextEngine()) {
                 rejected(() -> other.schema(c[0]), "'" + c[1] + "' is not allowed in ctx.schema", allowed);
-                rejected(other::start, "ctx.schema");
+                other.start();
             }
         }
     }
@@ -208,14 +208,14 @@ class ContextEngineTest {
     void aSequenceThatTheDatabaseChecksMissIsRejected() {
         rejected(() -> engine.schema("CREATE SEQUENCE s BELONGS_TO_TABLE; CREATE TABLE t(id INT PRIMARY KEY)"),
                 "CREATE SEQUENCE");
-        rejected(engine::start, "ctx.schema");
+        rejected(() -> engine.select(engine.start(), "SELECT * FROM t", ParamSource.NONE), "not found");
     }
 
     @Test
     void aTemporaryTableThatWouldNotBeCreatedIsRejected() {
         rejected(() -> engine.schema("CREATE TEMPORARY TABLE IF NOT EXISTS piece(id INT PRIMARY KEY)"),
                 "'CREATE TEMPORARY TABLE'");
-        rejected(engine::start, "ctx.schema");
+        assertEquals(3, content(engine.start()).size());
     }
 
     @Test
@@ -493,16 +493,17 @@ class ContextEngineTest {
     }
 
     @Test
-    void aFailedDefinitionStopsTheStart() {
+    void aFailedDefinitionDoesNotStopTheStart() {
         rejected(() -> engine.schema("CREATE SYNONYM p2 FOR piece"), "p2");
         rejected(() -> engine.defineCbt("x", "NoSuchQuery", true), "NoSuchQuery");
-        rejected(engine::start, "ctx.schema", "'p2' is a synonym");
-        rejected(engine::start, "ctx.schema");
-        assertFalse(engine.isStarted());
+        ContextImage image = engine.start();
+        assertTrue(engine.isStarted());
+        assertTrue(engine.cbts().isEmpty());
+        rejected(() -> engine.select(image, "SELECT * FROM p2", ParamSource.NONE), "p2");
     }
 
     @Test
-    void everyKindOfFailedDefinitionStopsTheStart() {
+    void noKindOfFailedDefinitionStopsTheStart() {
         List<Consumer<ContextEngine>> failing = List.of(
                 e -> e.populate("nosuch", List.of(Map.of("id", "x"))),
                 e -> e.exec("DELETE FROM nosuch", ParamSource.NONE),
@@ -515,20 +516,21 @@ class ContextEngineTest {
         for (Consumer<ContextEngine> definition : failing) {
             try (ContextEngine other = new ContextEngine()) {
                 rejected(() -> definition.accept(other));
-                rejected(other::start, "failed");
+                other.start();
+                assertTrue(other.cbts().isEmpty());
             }
         }
     }
 
     @Test
-    void aFailureCaughtByTheEffectStillFailsIt() {
+    void aFailureCaughtByTheEffectDoesNotFailIt() {
         engine.defineEffect("Js", null);
         ContextImage image = engine.start();
         for (Consumer<ContextEngine.EffectSession> failing : List.<Consumer<ContextEngine.EffectSession>>of(
                 session -> session.exec("DELETE FROM piece WHERE id='p1'; UPDATE nosuch SET x=1", ParamSource.NONE),
                 session -> session.exec("TRUNCATE TABLE piece", ParamSource.NONE),
                 session -> session.query("SELECT * FROM nosuch", ParamSource.NONE))) {
-            rejected(() -> engine.applyEffect(image, "Js", ParamSource.NONE, session -> {
+            ContextImage after = engine.applyEffect(image, "Js", ParamSource.NONE, session -> {
                 session.exec("DELETE FROM piece WHERE id='p2'", ParamSource.NONE);
                 try {
                     failing.accept(session);
@@ -536,11 +538,12 @@ class ContextEngineTest {
                     // as a JS effect may do
                 }
                 session.exec("DELETE FROM piece WHERE id='k'", ParamSource.NONE);
-            }), "Js");
+            });
+            assertEquals(List.of("p1"), read(after, "SELECT id FROM piece ORDER BY id").stream()
+                    .map(row -> row.get(0)).collect(Collectors.toList()));
             assertEquals(3, content(image).size());
         }
     }
-
     @Test
     void theOriginalErrorSurvivesAFailingRollback() {
         engine.defineEffect("Js", null);

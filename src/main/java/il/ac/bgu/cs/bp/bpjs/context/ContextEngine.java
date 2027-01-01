@@ -3,6 +3,7 @@ package il.ac.bgu.cs.bp.bpjs.context;
 import il.ac.bgu.cs.bp.bpjs.exceptions.BPjsRuntimeException;
 
 import java.lang.ref.WeakReference;
+import java.sql.Savepoint;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -20,6 +21,7 @@ import java.util.TreeMap;
 import java.util.UUID;
 import java.util.WeakHashMap;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -78,9 +80,6 @@ public final class ContextEngine implements AutoCloseable {
         Rows named(String queryName);
 
         int exec(String sql, ParamSource params);
-
-        /** Takes note of a failed call that the session may not have seen; the first failure is the one kept. */
-        void record(RuntimeException failure);
     }
 
     private static final class QueryDef {
@@ -100,7 +99,10 @@ public final class ContextEngine implements AutoCloseable {
     private final ReentrantLock lock = new ReentrantLock();
     /** Tells this engine's image ids apart from those of other engines, also of other JVMs. */
     private final UUID identity = UUID.randomUUID();
-    private final ContextDatabase db = new ContextDatabase();
+    /** Replaced by a fresh database when a failed schema definition has to be undone. */
+    private ContextDatabase db = new ContextDatabase();
+    /** The successful definitions that changed the database, in order, which can be made again on a fresh one. */
+    private final List<Consumer<ContextDatabase>> changes = new ArrayList<>();
     private final Map<String, QueryDef> queries = new LinkedHashMap<>();
     /** By event name; the value is null for an effect that is a JS function. */
     private final Map<String, String> effects = new HashMap<>();
@@ -113,8 +115,8 @@ public final class ContextEngine implements AutoCloseable {
     /** The images an id was handed out for, which are kept; an image's id is its position. */
     private final List<ContextImage> images = new ArrayList<>();
     private final Map<ContextImage, Long> ids = new HashMap<>();
-    /** The first definition that failed, which may have left part of its work behind; null if none did. */
-    private BPjsRuntimeException definitionFailure;
+    /** Set when a failed definition could not be undone, so the context cannot start; null if all were. */
+    private BPjsRuntimeException restoreFailure;
     /** Null until started. */
     private ContextImage initial;
     /** The image the database holds; null if unknown. */
@@ -154,10 +156,21 @@ public final class ContextEngine implements AutoCloseable {
                     }
                 }
             }
-            db.executeDdl(sql);
-            if (refusal != null) {
-                throw new BPjsRuntimeException(refusal);
+            boolean done = false;
+            try {
+                db.executeDdl(sql);
+                if (refusal != null) {
+                    throw new BPjsRuntimeException(refusal);
+                }
+                db.commit();
+                done = true;
+            } finally {
+                // H2 commits schema statements at once, so a rollback would not undo them
+                if (!done) {
+                    rebuild();
+                }
             }
+            changes.add(database -> database.executeDdl(sql));
         });
     }
 
@@ -169,6 +182,9 @@ public final class ContextEngine implements AutoCloseable {
             List<Map<String, Object>> read = new ArrayList<>(rows);
             read.forEach(row -> require(row, "populate", "row"));
             db.insertRows(table, read);
+            List<Map<String, Object>> inserted = read.stream()
+                    .<Map<String, Object>>map(LinkedHashMap::new).collect(Collectors.toList());
+            changes.add(database -> database.insertRows(table, inserted));
         });
     }
 
@@ -176,7 +192,11 @@ public final class ContextEngine implements AutoCloseable {
         define("ctx.exec", () -> {
             require(sql, "ctx.exec", "sql");
             require(params, "ctx.exec", "params");
-            change(sql, params);
+            List<String> statements = changeStatements(sql);
+            // read first: reading runs code of the program, whose own definitions would commit part of this one
+            ParamSource values = readAll(statements, params);
+            execute(db, statements, values);
+            changes.add(database -> execute(database, statements, values));
         });
     }
 
@@ -220,41 +240,19 @@ public final class ContextEngine implements AutoCloseable {
         });
     }
 
-    /**
-     * Fails a definition that was rejected before it reached the engine. Before the start, the program then
-     * does not start, even if it catches the error.
-     */
-    void rejectDefinition(String call, BPjsRuntimeException failure) {
-        locked(() -> {
-            recordDefinitionFailure(call, failure);
-            throw failure;
-        });
-    }
-
-    /**
-     * Fails the start for a definition call that threw. Of a call that already recorded its failure, that first
-     * record is the one that stays.
-     */
-    void recordThrownDefinition(String call) {
-        locked(() -> {
-            recordDefinitionFailure(call, new BPjsRuntimeException(call + ": the call threw an error"));
-            return null;
-        });
-    }
-
     // --- running
 
     /**
-     * Freezes the definitions and returns the canonical initial image. Idempotent. Fails if a definition
-     * failed, even if the program caught the error.
+     * Freezes the definitions and returns the canonical initial image. Idempotent. Fails if a failed definition
+     * could not be undone.
      */
     ContextImage start() {
         return locked(() -> {
             if (initial != null) {
                 return initial;
             }
-            if (definitionFailure != null) {
-                throw new BPjsRuntimeException(definitionFailure.getMessage(), definitionFailure.getCause());
+            if (restoreFailure != null) {
+                throw new BPjsRuntimeException(restoreFailure.getMessage(), restoreFailure.getCause());
             }
             db.commit();
             db.drainDirtyTables();
@@ -535,7 +533,7 @@ public final class ContextEngine implements AutoCloseable {
         });
     }
 
-    /** Runs a definition in a transaction of its own, and remembers if it failed. */
+    /** Runs a definition in a transaction of its own. One that throws leaves no trace. */
     private void define(String call, Runnable definition) {
         locked(() -> {
             checkDefining();
@@ -547,26 +545,53 @@ public final class ContextEngine implements AutoCloseable {
                     return null;
                 });
                 done = true;
-            } catch (RuntimeException e) {
-                recordDefinitionFailure(call, e);
-                throw e;
             } finally {
                 if (!done) {
-                    db.rollback();
+                    rollBackDefinition(call);
                 }
             }
             return null;
         });
     }
 
-    /** Keeps the first failure of a definition. Misuse after the start is not a failed definition. */
-    private void recordDefinitionFailure(String call, RuntimeException e) {
-        if (initial == null && definitionFailure == null) {
-            definitionFailure = new BPjsRuntimeException("The context cannot start, since a call to "
-                    + call + " failed: " + e.getMessage(), e);
+    /** Does not throw for a failure to roll back, so that the definition's own error is the one thrown. */
+    private void rollBackDefinition(String call) {
+        try {
+            db.rollback();
+        } catch (RuntimeException e) {
+            cannotRestore(call, e);
         }
     }
 
+    /** Replaces the database by a fresh one with the successful definitions made again. */
+    private void rebuild() {
+        ContextDatabase fresh = null;
+        boolean done = false;
+        try {
+            fresh = new ContextDatabase();
+            for (Consumer<ContextDatabase> change : changes) {
+                change.accept(fresh);
+                fresh.commit();
+            }
+            ContextDatabase failed = db;
+            db = fresh;
+            done = true;
+            failed.close();
+        } catch (RuntimeException e) {
+            cannotRestore("ctx.schema", e);
+        } finally {
+            if (!done && fresh != null) {
+                fresh.close();
+            }
+        }
+    }
+
+    private void cannotRestore(String call, RuntimeException e) {
+        if (restoreFailure == null) {
+            restoreFailure = new BPjsRuntimeException("The context cannot start, since a call to " + call
+                    + " failed and the database could not be restored: " + e.getMessage(), e);
+        }
+    }
     private static void require(Object argument, String call, String name) {
         if (argument == null) {
             throw new BPjsRuntimeException(call + ": argument '" + name + "' is null");
@@ -638,8 +663,8 @@ public final class ContextEngine implements AutoCloseable {
         }
     }
 
-    /** Runs data changing statements and returns the number of rows changed. Nothing runs if one is not allowed. */
-    private int change(String sql, ParamSource params) {
+    /** The statements of SQL that changes data. Nothing runs if one of them is not allowed. */
+    private static List<String> changeStatements(String sql) {
         requireContextStateOnly(sql);
         List<String> statements = SqlText.splitStatements(sql);
         for (String statement : statements) {
@@ -649,13 +674,30 @@ public final class ContextEngine implements AutoCloseable {
                         + " DELETE and MERGE statements can change the context");
             }
         }
+        return statements;
+    }
+
+    /** Runs the statements and returns the number of rows changed. */
+    private static int execute(ContextDatabase database, List<String> statements, ParamSource params) {
         int count = 0;
         for (String statement : statements) {
-            count += db.execute(statement, params);
+            count += database.execute(statement, params);
         }
         return count;
     }
 
+    /** The values of all parameters of the statements. */
+    private static ParamSource readAll(List<String> statements, ParamSource params) {
+        Map<String, Object> values = new HashMap<>();
+        for (String statement : statements) {
+            for (String path : NamedParams.parse(statement).paths()) {
+                if (!values.containsKey(path)) {
+                    values.put(path, params.resolve(path));
+                }
+            }
+        }
+        return values::get;
+    }
     private void runEffect(String sql, ParamSource eventData, EffectBody jsBody) {
         // for SQL effects too: reading their parameters can run JS code of the event data
         effectRunning = true;
@@ -663,7 +705,7 @@ public final class ContextEngine implements AutoCloseable {
         refusedRead = null;
         try {
             if (sql != null) {
-                change(sql, eventData);
+                execute(db, changeStatements(sql), eventData);
                 if (refusedRead != null) {
                     throw refusedRead;
                 }
@@ -672,7 +714,7 @@ public final class ContextEngine implements AutoCloseable {
             Session session = new Session();
             try {
                 jsBody.run(session);
-                session.rethrowFailure();
+                session.rethrowFatal();
             } finally {
                 session.valid = false;
             }
@@ -684,8 +726,11 @@ public final class ContextEngine implements AutoCloseable {
 
     private final class Session implements EffectSession {
         private boolean valid = true;
-        /** The first failed call. It fails the effect even if the effect's body caught it. */
-        private Throwable failure;
+        /**
+         * An Error, or a failure to undo a failed exec. It fails the effect even if the effect's body caught it;
+         * the errors of other calls leave no trace, so a body may catch them and go on.
+         */
+        private Throwable fatal;
 
         @Override
         public Rows query(String sql, ParamSource params) {
@@ -713,18 +758,33 @@ public final class ContextEngine implements AutoCloseable {
             return call(() -> {
                 require(sql, "db.exec", "sql");
                 require(params, "db.exec", "params");
-                return wrapped("db.exec", () -> change(sql, params));
+                return atomically(() -> wrapped("db.exec",
+                        () -> execute(db, changeStatements(sql), params)));
             });
         }
 
-        @Override
-        public void record(RuntimeException e) {
-            locked(() -> {
-                if (failure == null) {
-                    failure = e;
+        /** Runs an action that changes the database; if it throws, its changes are undone. */
+        private int atomically(Supplier<Integer> action) {
+            Savepoint before = db.savepoint();
+            boolean done = false;
+            try {
+                int result = action.get();
+                done = true;
+                return result;
+            } finally {
+                if (!done) {
+                    undoTo(before);
                 }
-                return null;
-            });
+            }
+        }
+
+        private void undoTo(Savepoint savepoint) {
+            try {
+                db.rollbackTo(savepoint);
+            } catch (RuntimeException e) {
+                fatal = new BPjsRuntimeException("db.exec failed and its changes could not be undone: "
+                        + e.getMessage(), e);
+            }
         }
 
         private <T> T call(Supplier<T> action) {
@@ -734,25 +794,22 @@ public final class ContextEngine implements AutoCloseable {
                 }
                 try {
                     return action.get();
-                } catch (RuntimeException | Error e) {
-                    if (failure == null) {
-                        failure = e;
-                    }
+                } catch (Error e) {
+                    fatal = e;
                     throw e;
                 }
             });
         }
 
-        private void rethrowFailure() {
-            if (failure instanceof Error) {
-                throw (Error) failure;
+        private void rethrowFatal() {
+            if (fatal instanceof Error) {
+                throw (Error) fatal;
             }
-            if (failure != null) {
-                throw (RuntimeException) failure;
+            if (fatal != null) {
+                throw (RuntimeException) fatal;
             }
         }
     }
-
     /** The image the database holds after a committed effect on before. */
     private ContextImage readChanges(ContextImage before) {
         List<TableImage> replaced = new ArrayList<>();

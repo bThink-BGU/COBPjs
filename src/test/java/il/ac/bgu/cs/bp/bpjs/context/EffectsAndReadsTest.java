@@ -438,14 +438,35 @@ class EffectsAndReadsTest {
     }
 
     @Test
-    void failedCallInAFunctionEffectIsAViolationEvenIfCaught() {
-        assertTrue(violationOf(
+    void failedCallInAFunctionEffectIsNoViolationIfCaught() {
+        assertFalse(verify(program(DAL,
                 "ctx.effect('bad', function (db) { try { db.exec('DROP TABLE room') } catch (e) { } })",
-                bthread("bt", "sync({request: Event('bad')})")).contains("bad"));
+                bthread("bt", "sync({request: Event('bad')})"))).isViolationFound());
+    }
+
+    /**
+     * The effect updates every room, then makes the call, whose error it catches. The error has the given text,
+     * and the update is committed, both when running and when verifying.
+     */
+    private static void assertCaughtAndTheEffectGoesOn(String call, String messagePart) {
+        String effect = "const globalDb = db\n"
+                + "ctx.effect('bad', function (db) {\n"
+                + "  db.exec(\"UPDATE room SET occupied = TRUE\")\n"
+                + "  let message = 'nothing was thrown'\n"
+                + "  try { " + call + " } catch (x) { message = String(x.message) }\n"
+                + "  bp.ASSERT(message.indexOf(" + jsString(messagePart) + ") >= 0, message)\n"
+                + "})";
+        TestSupport.Outcomes outcomes = runAndVerify(DAL, effect, bthread("bt",
+                "sync({request: Event('bad')})",
+                "sync({request: Event('occupied ' + ctx.runQuery('Occupied').length)})"));
+
+        outcomes.assertAgree();
+        assertEquals(List.of("bad", "occupied 2"), outcomes.runEvents, () -> call + ": " + outcomes.verification.getViolation().orElseThrow().describe());
+        assertFalse(outcomes.verification.isViolationFound(), call);
     }
 
     @Test
-    void aWrongArgumentOfDbFailsTheEffectEvenIfCaught() {
+    void aWrongArgumentOfDbCanBeCaught() {
         String[][] calls = {
                 {"db.exec(42)", "db.exec: the first argument must be a string, not 42"},
                 {"db.query(42)", "db.query: the first argument must be a string, not 42"},
@@ -453,40 +474,27 @@ class EffectsAndReadsTest {
                 {"db.query('SELECT * FROM room', 5)", "db.query: the parameters must be an object, not 5"},
                 {"db.exec(Object.create(null))", "db.exec: the first argument must be a string"}};
         for (String[] call : calls) {
-            String effect = "ctx.effect('bad', function (db) {\n"
-                    + "  db.exec(\"UPDATE room SET occupied = TRUE\")\n"
-                    + "  try { " + call[0] + " } catch (e) { }\n"
-                    + "})";
-
-            assertRunFailsLeavingContextUnchanged(effect, "bad", call[1]);
-            assertViolationLeavingContextUnchanged(effect, "bad", call[1]);
+            assertCaughtAndTheEffectGoesOn(call[0], call[1]);
         }
     }
 
     /** Each is a call of db or a read of ctx that throws, in a function effect that catches the error. */
     @Test
-    void anyCallOfDbOrReadOfCtxThatThrowsFailsTheEffect() {
+    void anyCallOfDbOrReadOfCtxThatThrowsCanBeCaught() {
         String badString = "Object.create(String.prototype)";
         String[][] calls = {
-                {"db.exec(" + badString + ")", "db.exec"},
-                {"db.query(" + badString + ")", "db.query"},
+                {"db.exec(" + badString + ")", "is not an instance of class NativeString"},
+                {"db.query(" + badString + ")", "is not an instance of class NativeString"},
                 {"db.query('SELECT 1 AS a, 2 AS a')", "two result columns named 'a'"},
                 {"ctx.runQuery(42)", "ctx.runQuery: the first argument must be a string"},
                 {"ctx.runQuery('SELECT 1 AS a, 2 AS a')", "two result columns named 'a'"},
-                {"ctx.runQuery(" + badString + ")", "ctx.runQuery"},
+                {"ctx.runQuery(" + badString + ")", "is not an instance of class NativeString"},
                 {"ctx.runQuery('Occupied', 5)", "ctx.runQuery"},
                 {"ctx.isActive(5)", "ctx.isActive"},
                 {"ctx.freeze(5)", "ctx.freeze"},
                 {"globalDb.exec('DELETE FROM room')", "db is available only inside an effect function"}};
         for (String[] call : calls) {
-            String effect = "const globalDb = db\n"
-                    + "ctx.effect('bad', function (db) {\n"
-                    + "  db.exec(\"UPDATE room SET occupied = TRUE\")\n"
-                    + "  try { " + call[0] + " } catch (x) { }\n"
-                    + "})";
-
-            assertRunFailsLeavingContextUnchanged(effect, "bad", call[1]);
-            assertViolationLeavingContextUnchanged(effect, "bad", call[1]);
+            assertCaughtAndTheEffectGoesOn(call[0], call[1]);
         }
     }
 
@@ -584,7 +592,28 @@ class EffectsAndReadsTest {
                         "for (let i = 0; i < failed.length; i++) sync({request: Event(failed[i])})")));
     }
 
-    /** The program does not start, although it caught the error of the definition. */
+    /**
+     * The program catches the error of each definition call, starts and runs. Returns the caught errors'
+     * messages.
+     */
+    private static String caughtFailure(String... definitions) {
+        StringBuilder source = new StringBuilder("const errors = []\n");
+        for (String definition : definitions) {
+            source.append("try { ").append(definition)
+                    .append(" } catch (e) { errors.push(String(e.message === undefined ? e : e.message)) }\n");
+        }
+        source.append(bthread("bt", "sync({request: Event(errors.length + ' caught: ' + errors.join(' | '))})"));
+        TestSupport.Outcomes outcomes = runAndVerify(DAL, source.toString());
+
+        outcomes.assertAgree();
+        assertFalse(outcomes.verification.isViolationFound());
+        assertEquals(1, outcomes.runEvents.size());
+        String event = outcomes.runEvents.get(0);
+        assertTrue(event.startsWith(definitions.length + " caught: "), event);
+        return event;
+    }
+
+    /** The program does not start, since it does not catch the error of the definition. */
     private static String startFailure(String... topLevel) {
         String behaviour = bthread("bt", "sync({request: Event('started')})");
         String source = String.join("\n", topLevel) + "\n" + behaviour;
@@ -599,21 +628,21 @@ class EffectsAndReadsTest {
     }
 
     @Test
-    void aCaughtWrongArgumentStopsTheStartWithTheFirstFailure() {
-        String message = startFailure(
-                "try { ctx.schema(1) } catch (e) { }",
-                "try { ctx.populate(1, []) } catch (e) { }",
-                "try { ctx.exec(1) } catch (e) { }",
-                "try { ctx.query(1, 'SELECT 1') } catch (e) { }",
-                "try { ctx.effect(1, 'SELECT 1') } catch (e) { }",
-                "try { ctx.effect('n', 1) } catch (e) { }");
+    void caughtWrongArgumentsDoNotStopTheStart() {
+        String message = caughtFailure(
+                "ctx.schema(1)",
+                "ctx.populate(1, [])",
+                "ctx.exec(1)",
+                "ctx.query(1, 'SELECT 1')",
+                "ctx.effect(1, 'SELECT 1')",
+                "ctx.effect('n', 1)");
 
-        assertTrue(message.contains("a call to ctx.schema failed"), message);
-        assertFalse(message.contains("ctx.effect"), message);
+        assertTrue(message.contains("ctx.schema: the first argument must be a string"), message);
+        assertTrue(message.contains("ctx.effect: the effect of n"), message);
     }
 
     @Test
-    void everyCaughtArgumentErrorOfADefinitionStopsTheStart() {
+    void everyArgumentErrorOfADefinitionCanBeCaught() {
         String[][] calls = {
                 {"ctx.schema", "ctx.schema(1)"},
                 {"ctx.populate", "ctx.populate(1, [])"},
@@ -629,12 +658,11 @@ class EffectsAndReadsTest {
                 {"ctx.bthread", "ctx.bthread('c', 1, function () {})"},
                 {"ctx.bthread", "ctx.bthread('c', 'Occupied', 1)"}};
         for (String[] call : calls) {
-            String message = startFailure("try { " + call[1] + " } catch (e) { }");
+            String message = caughtFailure(call[1]);
 
-            assertTrue(message.contains("a call to " + call[0] + " failed: " + call[0]), call[1] + ": " + message);
+            assertTrue(message.contains(call[0] + ": "), call[1] + ": " + message);
         }
     }
-
     /** Values that fail when turned into text the usual way. */
     private static final String[] UNPRINTABLE = {
             "Object.create(null)",
@@ -642,7 +670,7 @@ class EffectsAndReadsTest {
             "Symbol('s')"};
 
     @Test
-    void anArgumentThatCannotBeTurnedIntoTextStopsTheStart() {
+    void anArgumentThatCannotBeTurnedIntoTextGivesAnErrorThatCanBeCaught() {
         String[][] calls = {
                 {"ctx.schema", "ctx.schema(%s)"},
                 {"ctx.populate", "ctx.populate(%s, [])"},
@@ -653,39 +681,35 @@ class EffectsAndReadsTest {
         for (String value : UNPRINTABLE) {
             for (String[] call : calls) {
                 String definition = String.format(call[1], value);
-                String message = startFailure("try { " + definition + " } catch (e) { }");
+                String message = caughtFailure(definition);
 
-                assertTrue(message.contains("a call to " + call[0] + " failed: " + call[0]),
-                        definition + ": " + message);
+                assertTrue(message.contains(call[0] + ": "), definition + ": " + message);
             }
         }
     }
 
     @Test
-    void aDefinitionThatThrowsWhileReadingItsArgumentsStopsTheStart() {
-        String message = startFailure("try { ctx.bthread('c', 'Occupied', function () {},"
-                + " {get endWithContext() { throw new Error('no option') }}) } catch (e) { }");
+    void aDefinitionThatThrowsWhileReadingItsArgumentsCanBeCaught() {
+        String message = caughtFailure("ctx.bthread('c', 'Occupied', function () {},"
+                + " {get endWithContext() { throw new Error('no option') }})");
 
-        assertTrue(message.contains("a call to ctx.bthread failed: ctx.bthread"), message);
+        assertEquals("1 caught: no option", message);
     }
 
     @Test
-    void aStartFailureCarriesTheMessageOfWhatAnArgumentThrew() {
+    void whatAnArgumentThrewIsWhatIsCaught() {
         String bthread = "ctx.bthread('c', 'Occupied', function () {}, {get endWithContext() { %s }})";
         String[][] thrown = {
-                {"throw new Error('no option')", "the call threw an error: no option"},
-                {"throw 'plain text'", "the call threw an error: plain text"},
-                {"null.x", "the call threw an error: Cannot read property"},
-                // reading the message would run code again, or there is none
-                {"throw {get message() { throw new Error('again') }}", "ctx.bthread: the call threw an error"},
-                {"throw 5", "ctx.bthread: the call threw an error"}};
+                {"throw new Error('no option')", "no option"},
+                {"throw 'plain text'", "plain text"},
+                {"null.x", "Cannot read property"},
+                {"throw 5", "5"}};
         for (String[] c : thrown) {
-            String message = startFailure("try { " + String.format(bthread, c[0]) + " } catch (e) { }");
+            String message = caughtFailure(String.format(bthread, c[0]));
 
             assertTrue(message.contains(c[1]), c[0] + ": " + message);
         }
     }
-
     /** The misuse is a violation when verified, and reaches the listener's error when run. */
     private static void assertMisuseIsAViolation(String misuse, String messagePart) {
         TestSupport.Outcomes outcomes = runAndVerify(DAL, bthread("bt",
@@ -733,14 +757,10 @@ class EffectsAndReadsTest {
     }
 
     @Test
-    void aFailedPopulateStopsTheStartEvenIfCaught() {
-        BProgram bprog = program(DAL, "try { ctx.populate('room', [{id: undefined}]) } catch (e) { }");
+    void aCaughtFailedPopulateDoesNotStopTheStart() {
+        String message = caughtFailure("ctx.populate('room', [{id: undefined}])");
 
-        VerificationResult result = verify(bprog);
-
-        assertTrue(result.isViolationFound());
-        String description = result.getViolation().orElseThrow().describe();
-        assertTrue(description.contains("populate('room')"), description);
+        assertTrue(message.contains("populate('room')"), message);
     }
 
     @Test
@@ -938,7 +958,7 @@ class EffectsAndReadsTest {
     }
 
     @Test
-    void aDuplicateIdentityReadInAnEffectFailsTheEffectEvenIfCaught() {
+    void aDuplicateIdentityReadInAnEffectCanBeCaught() {
         TestSupport.Outcomes outcomes = runAndVerify(
                 "ctx.schema(`CREATE TABLE person(id INT PRIMARY KEY); CREATE TABLE visit(n INT PRIMARY KEY, person INT)`)",
                 "ctx.populate('person', [{id: 1}])",
@@ -946,15 +966,16 @@ class EffectsAndReadsTest {
                 "ctx.query('Visitors', `SELECT p.id FROM person p JOIN visit v ON v.person = p.id`)",
                 "ctx.effect('visit', function (db) {",
                 "  db.exec('INSERT INTO visit VALUES (2, 1)')",
-                "  try { ctx.runQuery('Visitors') } catch (e) { }",
+                "  let message = 'nothing was thrown'",
+                "  try { ctx.runQuery('Visitors') } catch (e) { message = String(e.message) }",
+                "  bp.ASSERT(message.indexOf('same identity') >= 0, message)",
                 "  db.exec('DELETE FROM visit WHERE n = 2')",
                 "})",
                 bthread("bt", "sync({request: Event('visit')})"));
 
         outcomes.assertAgree();
-        assertTrue(outcomes.verification.isViolationFound());
-        assertEquals(1, outcomes.errors.size());
-        assertTrue(outcomes.errors.get(0).getMessage().contains("same identity"), outcomes.errors.get(0).getMessage());
+        assertFalse(outcomes.verification.isViolationFound());
+        assertEquals(List.of("visit"), outcomes.runEvents);
     }
 
     /** Statements using state that is not part of the context: a read and a change of each form. */
@@ -993,13 +1014,13 @@ class EffectsAndReadsTest {
     }
 
     @Test
-    void aDefinitionUsingStateOutsideTheContextStopsTheStart() {
+    void aDefinitionUsingStateOutsideTheContextCanBeCaught() {
         for (String[] form : OUTSIDE_STATE) {
             for (String definition : new String[]{
                     "ctx.query('bad', " + jsString(form[1]) + ")",
                     "ctx.exec(" + jsString(form[2]) + ")",
                     "ctx.schema(" + jsString("CREATE VIEW v AS " + form[1]) + ")"}) {
-                String message = startFailure("try { " + definition + " } catch (e) { }");
+                String message = caughtFailure(definition);
 
                 assertTrue(message.contains(form[0]), definition + ": " + message);
             }
@@ -1067,10 +1088,13 @@ class EffectsAndReadsTest {
 
             assertTrue(message.contains("There is no query 'Typo'. The queries are: Occupied, All"), message);
         }
-        String inEffect = violationOf(defined,
-                "ctx.effect('look', function () { try { ctx.runQuery('Typo') } catch (e) { } })",
-                bthread("bt", "sync({request: Event('look')})"));
-        assertTrue(inEffect.contains("There is no query 'Typo'"), inEffect);
+        assertEquals(List.of("look"), runWithDal(defined,
+                "ctx.effect('look', function () {",
+                "  let message = 'nothing was thrown'",
+                "  try { ctx.runQuery('Typo') } catch (e) { message = String(e.message) }",
+                "  bp.ASSERT(message.indexOf('no query') >= 0, message)",
+                "})",
+                bthread("bt", "sync({request: Event('look')})")));
     }
 
     @Test
@@ -1145,9 +1169,8 @@ class EffectsAndReadsTest {
     }
 
     @Test
-    void anUndefinedParameterOfCtxExecStopsTheStart() {
-        String message = startFailure("try { ctx.exec('DELETE FROM room WHERE id = :n', {n: undefined}) }"
-                + " catch (e) { }");
+    void anUndefinedParameterOfCtxExecCanBeCaught() {
+        String message = caughtFailure("ctx.exec('DELETE FROM room WHERE id = :n', {n: undefined})");
 
         assertTrue(message.contains("undefined value"), message);
     }
@@ -1181,8 +1204,8 @@ class EffectsAndReadsTest {
         String effect = startFailure("ctx.effect('bad', "
                 + jsString("DELETE FROM room WHERE id = 'a' AND _ROWID_ = 1") + ")");
         assertTrue(effect.contains("_ROWID_"), effect);
-        String view = startFailure("try { ctx.schema("
-                + jsString("CREATE VIEW v AS SELECT 'q' AS q, _ROWID_ AS r FROM room") + ") } catch (e) { }");
+        String view = caughtFailure("ctx.schema("
+                + jsString("CREATE VIEW v AS SELECT 'q' AS q, _ROWID_ AS r FROM room") + ")");
         assertTrue(view.contains("_ROWID_"), view);
     }
 

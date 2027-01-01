@@ -22,14 +22,11 @@ public final class EffectDbProxy implements Serializable {
     }
 
     public Object query(String sql, Object jsParamsOrNull) {
-        // a read whose rows cannot be given to JS fails too
-        return ContextJsProxy.failingTheEffect(() ->
-                ContextJsProxy.jsRows(call(() -> session.query(sql, ContextJsProxy.params(jsParamsOrNull)))));
+        return ContextJsProxy.jsRows(call(() -> session.query(sql, ContextJsProxy.params(jsParamsOrNull))));
     }
 
     public int exec(String sql, Object jsParamsOrNull) {
-        return ContextJsProxy.failingTheEffect(() ->
-                call(() -> session.exec(sql, ContextJsProxy.params(jsParamsOrNull))));
+        return call(() -> session.exec(sql, ContextJsProxy.params(jsParamsOrNull)));
     }
 
     /** Using db after its effect is an error of the program, like any other. */
