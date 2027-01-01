@@ -511,24 +511,103 @@ class EffectsAndReadsTest {
     }
 
     @Test
-    void wrongArgumentTypesNameTheCall() {
-        assertEquals(List.of("ctx.schema", "ctx.populate", "ctx.exec", "ctx.query", "ctx.effect",
-                        "ctx.effect", "ctx.runQuery", "ctx.runQuery"),
-                runWithDal(
+    void wrongArgumentTypesOfReadsAreOrdinaryErrors() {
+        assertEquals(List.of("ctx.runQuery", "ctx.runQuery"),
+                runWithDal(bthread("bt",
                         "const failed = []",
                         "const check = function (call, name) {",
                         "  try { call() } catch (e) { if (e.message.includes(name)) failed.push(name) }",
                         "}",
-                        "check(function () { ctx.schema(1) }, 'ctx.schema')",
-                        "check(function () { ctx.populate(1, []) }, 'ctx.populate')",
-                        "check(function () { ctx.exec(1) }, 'ctx.exec')",
-                        "check(function () { ctx.query(1, 'SELECT 1') }, 'ctx.query')",
-                        "check(function () { ctx.effect(1, 'SELECT 1') }, 'ctx.effect')",
-                        "check(function () { ctx.effect('n', 1) }, 'ctx.effect')",
-                        bthread("bt",
-                                "check(function () { ctx.runQuery(1) }, 'ctx.runQuery')",
-                                "check(function () { ctx.runQuery('Occupied', 5) }, 'ctx.runQuery')",
-                                "for (let i = 0; i < failed.length; i++) sync({request: Event(failed[i])})")));
+                        "check(function () { ctx.runQuery(1) }, 'ctx.runQuery')",
+                        "check(function () { ctx.runQuery('Occupied', 5) }, 'ctx.runQuery')",
+                        "for (let i = 0; i < failed.length; i++) sync({request: Event(failed[i])})")));
+    }
+
+    /** The program does not start, although it caught the error of the definition. */
+    private static String startFailure(String... topLevel) {
+        String behaviour = bthread("bt", "sync({request: Event('started')})");
+        String source = String.join("\n", topLevel) + "\n" + behaviour;
+        TestSupport.Outcomes outcomes = runAndVerify(DAL, source);
+
+        outcomes.assertAgree();
+        assertEquals(List.of(), outcomes.runEvents);
+        assertTrue(outcomes.verification.isViolationFound());
+        assertEquals(1, outcomes.errors.size());
+        assertTrue(outcomes.errors.get(0) instanceof BPjsRuntimeException, outcomes.errors.get(0).toString());
+        return outcomes.errors.get(0).getMessage();
+    }
+
+    @Test
+    void aCaughtWrongArgumentStopsTheStartWithTheFirstFailure() {
+        String message = startFailure(
+                "try { ctx.schema(1) } catch (e) { }",
+                "try { ctx.populate(1, []) } catch (e) { }",
+                "try { ctx.exec(1) } catch (e) { }",
+                "try { ctx.query(1, 'SELECT 1') } catch (e) { }",
+                "try { ctx.effect(1, 'SELECT 1') } catch (e) { }",
+                "try { ctx.effect('n', 1) } catch (e) { }");
+
+        assertTrue(message.contains("a call to ctx.schema failed"), message);
+        assertFalse(message.contains("ctx.effect"), message);
+    }
+
+    @Test
+    void everyCaughtArgumentErrorOfADefinitionStopsTheStart() {
+        String[][] calls = {
+                {"ctx.schema", "ctx.schema(1)"},
+                {"ctx.populate", "ctx.populate(1, [])"},
+                {"ctx.populate", "ctx.populate('room', 'rows')"},
+                {"ctx.exec", "ctx.exec(1)"},
+                {"ctx.exec", "ctx.exec('DELETE FROM room', 5)"},
+                {"ctx.query", "ctx.query(1, 'SELECT 1')"},
+                {"ctx.query", "ctx.query('x', 1)"},
+                {"ctx.query", "ctx.query('x', 'SELECT * FROM room', {key: 'id'})"},
+                {"ctx.effect", "ctx.effect(1, 'SELECT 1')"},
+                {"ctx.effect", "ctx.effect('n', 1)"},
+                {"ctx.bthread", "ctx.bthread(1, 'Occupied', function () {})"},
+                {"ctx.bthread", "ctx.bthread('c', 1, function () {})"},
+                {"ctx.bthread", "ctx.bthread('c', 'Occupied', 1)"}};
+        for (String[] call : calls) {
+            String message = startFailure("try { " + call[1] + " } catch (e) { }");
+
+            assertTrue(message.contains("a call to " + call[0] + " failed: " + call[0]), call[1] + ": " + message);
+        }
+    }
+
+    /** The misuse is a violation when verified, and reaches the listener's error when run. */
+    private static void assertMisuseIsAViolation(String misuse, String messagePart) {
+        TestSupport.Outcomes outcomes = runAndVerify(DAL, bthread("bt",
+                "sync({request: Event('enter', {room: 'r1'})})",
+                misuse,
+                "sync({request: Event('after')})"));
+
+        outcomes.assertAgree();
+        assertEquals(List.of("enter"), outcomes.runEvents);
+        assertEquals(1, outcomes.errors.size());
+        assertTrue(outcomes.errors.get(0).getMessage().contains(messagePart), outcomes.errors.get(0).getMessage());
+        String description = outcomes.verification.getViolation().orElseThrow().describe();
+        assertTrue(description.contains(messagePart), description);
+    }
+
+    @Test
+    void usingDbInABThreadIsAViolation() {
+        assertMisuseIsAViolation("db.exec('DELETE FROM room')", "db is available only inside an effect function");
+        assertMisuseIsAViolation("db.query('SELECT * FROM room')", "db is available only inside an effect function");
+    }
+
+    @Test
+    void aWrongArgumentOfAReadIsAViolation() {
+        assertMisuseIsAViolation("ctx.runQuery(5)", "ctx.runQuery: the first argument must be a string");
+    }
+
+    @Test
+    void aDefinitionInABThreadIsAViolationThatSaysWhereDefinitionsBelong() {
+        for (String call : new String[]{"ctx.schema(5)", "ctx.populate(5)", "ctx.exec(5)", "ctx.query(5)",
+                "ctx.effect(5)", "ctx.bthread(5)"}) {
+            String name = call.substring(0, call.indexOf('('));
+
+            assertMisuseIsAViolation(call, name + " can be called only from top-level program code");
+        }
     }
 
     @Test

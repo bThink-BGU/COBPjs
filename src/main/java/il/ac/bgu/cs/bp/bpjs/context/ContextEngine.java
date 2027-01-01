@@ -187,6 +187,17 @@ public final class ContextEngine implements AutoCloseable {
         });
     }
 
+    /**
+     * Fails a definition that was rejected before it reached the engine. Before the start, the program then
+     * does not start, even if it catches the error.
+     */
+    void rejectDefinition(String call, BPjsRuntimeException failure) {
+        locked(() -> {
+            recordDefinitionFailure(call, failure);
+            throw failure;
+        });
+    }
+
     // --- running
 
     /**
@@ -478,10 +489,7 @@ public final class ContextEngine implements AutoCloseable {
                 });
                 done = true;
             } catch (RuntimeException e) {
-                if (definitionFailure == null) {
-                    definitionFailure = new BPjsRuntimeException("The context cannot start, since a call to "
-                            + call + " failed: " + e.getMessage(), e);
-                }
+                recordDefinitionFailure(call, e);
                 throw e;
             } finally {
                 if (!done) {
@@ -490,6 +498,14 @@ public final class ContextEngine implements AutoCloseable {
             }
             return null;
         });
+    }
+
+    /** Keeps the first failure of a definition. Misuse after the start is not a failed definition. */
+    private void recordDefinitionFailure(String call, RuntimeException e) {
+        if (initial == null && definitionFailure == null) {
+            definitionFailure = new BPjsRuntimeException("The context cannot start, since a call to "
+                    + call + " failed: " + e.getMessage(), e);
+        }
     }
 
     private static void require(Object argument, String call, String name) {

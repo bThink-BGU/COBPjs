@@ -134,7 +134,7 @@ it reports the failed assertion `A light is on in an empty room`, with the trace
 
 ### The `ctx` API
 
-Definitions are allowed only at the top level of the program, not in a b-thread or an effect. A definition that the database or the context layer rejects (bad SQL, a table without a primary key, a duplicate name, ...) stops the program from starting, even if the error was caught. An argument of the wrong type is an ordinary JS error, which stops the program only if it is not caught.
+Definitions are allowed only at the top level of the program, not in a b-thread or an effect. A failed definition (bad SQL, a table without a primary key, a duplicate name, an argument of the wrong type, ...) stops the program from starting, even if the error was caught.
 
 | Call | Meaning |
 |------|---------|

@@ -186,10 +186,21 @@ public final class ContextJsProxy {
         };
     }
 
-    private void checkDefining(String call) {
+    /** Fails a definition call that is not made by top-level program code. */
+    public void checkDefining(String call) {
         if (engine.isStarted()) {
             throw new BPjsRuntimeException(call
                     + " can be called only from top-level program code, before the program starts");
         }
+    }
+
+    /** Raises a misuse that context.js found. Errors thrown by JS itself would not be reported as violations. */
+    public void fail(String message) {
+        throw new BPjsRuntimeException(message);
+    }
+
+    /** Like {@link #fail}, for a definition that context.js rejects: the program then does not start. */
+    public void failDefinition(String call, String message) {
+        engine.rejectDefinition(call, new BPjsRuntimeException(message));
     }
 }
