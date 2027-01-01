@@ -43,6 +43,9 @@ SQL context at `15caa9b` (the benchmark is part of the tree).
 - AMD Ryzen 9 5900X (12 cores, 24 logical processors), 128 GB RAM.
 - Windows 11 Pro 10.0.26300, power plan "Balanced".
 - Java HotSpot 25.0.5.1 LTS, default options (G1, maximum heap about 30 GiB), Maven 3.10.3.
+- The JVM options were the defaults, except that security software on the machine attaches an agent to every JVM
+  (`-agentpath`). It was attached in the recorded runs of this re-measurement; whether it was attached in the earlier
+  runs, and what it costs, was not checked.
 - A desktop machine that was not reserved for the measurement: other programs may have been running.
 
 ## Libraries
@@ -135,7 +138,8 @@ N = 1000; N = 100 was not profiled, so why the cost per state grows was not meas
 
 ### Against the hook build
 
-The new side's medians now, and those measured earlier on the hook build, in milliseconds:
+The new side's medians now, and those measured earlier on the hook build (COBPjs at `cd01109`, with the benchmark
+added on top, and BPjs `0.15.0-cobp-hook`), in milliseconds:
 
 | Case | Mode | Now | Hook build |
 |------|------|----:|-----------:|
@@ -151,8 +155,8 @@ The new side's medians now, and those measured earlier on the hook build, in mil
 The two sets were measured at different times on a desktop machine that was not reserved, with BPjs builds that
 differ by many commits besides the hook and the step, so small differences cannot be attributed to the change. Among
 the rows that take a second or more in both sets, the largest difference is in `ring-1000;run`, 4.0% less now than on
-the hook build. The rows around or under a second vary by tens of percent between repetitions (`ring-100;verify` is
-15% more now).
+the hook build. The rows around or under a second vary by tens of percent between repetitions; now,
+`ring-10;run` is 20% more, `ring-100;run` 19% more and `ring-100;verify` 15% more.
 
 ### TicTacToe verdicts
 
@@ -273,7 +277,7 @@ Notes:
   shares; there were 43 collections, with 154 ms of pauses in total.
 - 5093 of the samples are on the thread that runs the verifier, and 53 on the b-thread pool.
 - The samples are counted on their whole stacks, read with `jdk.jfr.consumer.RecordingFile`; `jfr print` shows only
-  the top 5 frames of a stack.
+  the top 5 frames of a stack by default.
 
 Counts of the context layer's work, from a second run that timed those methods (`jdk.MethodTiming`):
 
@@ -344,7 +348,9 @@ JVM, add `"-Dexec.args=ring-100 run"`, and `once` to run it a single time.
 
 Old side, including the small programs and the temporary changes: see `benchmarks/old/README.md`.
 
-For the A and B runs, which belong to the hook build, B was built in a separate clone of BPjs, without installing it:
+For the A and B runs, which belong to the hook build, B was built in a separate clone of BPjs, without installing it.
+These steps apply to COBPjs at `4b814f7` (`cd01109` with the benchmark): with the current tree the hook jar is the
+wrong BPjs.
 
 ```powershell
 git switch -c hook-on-release 0.15.0
@@ -381,6 +387,7 @@ jfr print --events jdk.MethodTiming ttt-timing.jfr
 ## What was not measured
 
 - Memory use.
+- The effect on the times of the agent that security software attaches to the JVM (see "Machine").
 - The old side was not measured again when the new side was measured again.
 - The comparison of the BPjs builds A and B was not repeated on the current implementation.
 - The speed of verification of programs with effects, old against new. The only figure is HotCold on modified old

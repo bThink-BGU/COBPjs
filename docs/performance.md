@@ -15,7 +15,7 @@ The full results, method and limits are in [docs/benchmarks.md](https://github.c
 ### Conditions
 
 * "Old" is `deprecated-master` (`86f82df`): context entities in the BPjs store, queries as JS predicates. "New" is the SQL context at `15caa9b` (the benchmark is part of the tree).
-* AMD Ryzen 9 5900X (12 cores, 24 logical processors), 128 GB RAM, Windows 11 Pro 10.0.26300, Java HotSpot 25.0.5.1 LTS with default options, Maven 3.10.3. A desktop machine that was not reserved for the measurement.
+* AMD Ryzen 9 5900X (12 cores, 24 logical processors), 128 GB RAM, Windows 11 Pro 10.0.26300, Java HotSpot 25.0.5.1 LTS with default options (plus an agent that security software on the machine attaches to every JVM), Maven 3.10.3. A desktop machine that was not reserved for the measurement.
 * Old: BPjs 0.13.0, Rhino 1.8.0, no H2. New: BPjs 0.15.0-cobp-step (built from BPjs commit `4dab886`), Rhino 1.9.1, H2 2.2.224.
 * Each case and mode ran in a JVM of its own: one warm-up run, then three runs, and the median of the three is reported. A case whose first run takes more than 2 minutes is run once. A single run is stopped after 10 minutes.
 * The time of a run covers creating the b-program (and with it the context) and verifying or running it. On the new side it also covers closing it.
