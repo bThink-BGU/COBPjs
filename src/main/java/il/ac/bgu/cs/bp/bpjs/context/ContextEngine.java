@@ -604,17 +604,25 @@ public final class ContextEngine implements AutoCloseable {
     }
 
     private static String readStatement(String what, String sql) {
+        requireContextStateOnly(sql);
         List<String> statements = SqlText.splitStatements(sql);
         if (statements.size() != 1 || !READ_KEYWORDS.contains(SqlText.firstKeyword(statements.get(0)))) {
             throw new BPjsRuntimeException(what + " must be a single SELECT, WITH, VALUES or TABLE statement,"
                     + " not: " + sql);
         }
-        requireContextStateOnly(sql);
         return statements.get(0);
     }
 
-    /** Refuses SQL through which state that is not part of the context could reach the program. */
+    /**
+     * Refuses SQL through which state that is not part of the context could reach the program, and SQL whose
+     * words cannot be told apart to check that. Every SQL text of a program comes through here.
+     */
     private static void requireContextStateOnly(String sql) {
+        int hidden = SqlText.hiddenSpace(sql);
+        if (hidden >= 0) {
+            throw new BPjsRuntimeException(String.format(
+                    "SQL may not contain the control character U+%04X outside literals and comments: %s", hidden, sql));
+        }
         String found = SqlText.stateOutsideContext(sql);
         if (found != null) {
             throw new BPjsRuntimeException("SQL may not use " + found + ", since that is not part of the"

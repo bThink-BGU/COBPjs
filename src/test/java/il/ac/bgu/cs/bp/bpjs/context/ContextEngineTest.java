@@ -292,6 +292,55 @@ class ContextEngineTest {
         }
     }
 
+    /** Each has a control character that H2 skips as a space and Java takes for a part of a word. */
+    @Test
+    void controlCharactersInSqlCodeAreRejected() {
+        String[][] schemas = {
+                {"CREATE \u0001DOMAIN view AS INT", "U+0001"},
+                {"CREATE \u0001SCHEMA index", "U+0001"},
+                {"CREATE \u0008ROLE view", "U+0008"},
+                {"CREATE \u000eCONSTANT view VALUE 1", "U+000E"},
+                {"CREATE TABLE x(id INT PRIMARY KEY)\u001b", "U+001B"},
+                {"\u0000CREATE TABLE x(id INT PRIMARY KEY)", "U+0000"}};
+        for (String[] c : schemas) {
+            try (ContextEngine other = new ContextEngine()) {
+                rejected(() -> other.schema(c[0]), "control character " + c[1]);
+            }
+        }
+        List<Consumer<ContextEngine>> definitions = List.of(
+                e -> e.exec("DELETE FROM \u0001piece", ParamSource.NONE),
+                e -> e.defineQuery("q", "SELECT * FROM FINAL \u0001TABLE(UPDATE piece SET cell = 'x')"),
+                e -> e.defineEffect("e", "\u0001DELETE FROM piece"));
+        for (Consumer<ContextEngine> definition : definitions) {
+            try (ContextEngine other = new ContextEngine()) {
+                rejected(() -> definition.accept(other), "control character U+0001");
+            }
+        }
+        engine.defineEffect("Js", null);
+        ContextImage image = engine.start();
+        for (String sql : new String[]{
+                "SELECT * FROM FINAL \u0001TABLE(UPDATE piece SET cell = 'x')",
+                "SELECT * FROM FINAL TABLE \u0001(UPDATE piece SET cell = 'x')",
+                "SELECT * FROM \u0001FINAL TABLE(UPDATE piece SET cell = 'x')",
+                "SELECT \u0001_ROWID_ FROM piece",
+                "\u0001FINAL TABLE("}) {
+            rejected(() -> engine.select(image, sql, ParamSource.NONE), "control character U+0001");
+            rejected(() -> engine.applyEffect(image, "Js", ParamSource.NONE,
+                    session -> session.query(sql, ParamSource.NONE)), "control character U+0001");
+        }
+        rejected(() -> engine.applyEffect(image, "Js", ParamSource.NONE,
+                session -> session.exec("DELETE FROM \u0001piece", ParamSource.NONE)), "control character U+0001");
+        assertEquals(3, content(image).size());
+    }
+
+    @Test
+    void controlCharactersInALiteralAQuotedNameOrACommentAreAccepted() {
+        engine.exec("UPDATE piece SET cell = '\u0001' WHERE id = 'p1' /* \u0002 */ -- \u000e", ParamSource.NONE);
+        ContextImage image = engine.start();
+        assertEquals(List.of(List.of("\u0001")),
+                read(image, "SELECT cell AS \"\u0001\" FROM piece WHERE cell = '\u0001'"));
+    }
+
     @Test
     void aFailedDefinitionStopsTheStart() {
         rejected(() -> engine.schema("CREATE SYNONYM p2 FOR piece"), "p2");

@@ -238,6 +238,25 @@ final class SqlText {
     }
 
     /**
+     * The first character of the text's code, outside literals, quoted identifiers and comments, that H2 skips
+     * as a space and Java takes for a part of a word (U+0000 to U+0008 and U+000E to U+001B), or -1 if there is
+     * none. With such a character the words of the text would not be read as H2 reads them.
+     */
+    static int hiddenSpace(String sql) {
+        for (Segment segment : segments(sql)) {
+            if (segment.kind == Kind.CODE) {
+                for (int i = segment.start; i < segment.end; i++) {
+                    char c = sql.charAt(i);
+                    if (c <= 0x08 || c >= 0x0e && c <= 0x1b) {
+                        return c;
+                    }
+                }
+            }
+        }
+        return -1;
+    }
+
+    /**
      * Names what the text uses that would let state which is not part of the context reach a program, or
      * returns null: a session variable, which outlives a transaction; {@code _ROWID_}, which depends on a
      * table's history; or a data change delta table, which changes data in a read.
