@@ -276,11 +276,6 @@ public final class ContextEngine implements AutoCloseable {
         return locked(() -> queries.containsKey(name));
     }
 
-    /** The text of a named query, a single statement. */
-    String querySql(String name) {
-        require(name, "querySql", "name");
-        return locked(() -> query(name).sql);
-    }
 
     /** In definition order. */
     Collection<CbtDef> cbts() {

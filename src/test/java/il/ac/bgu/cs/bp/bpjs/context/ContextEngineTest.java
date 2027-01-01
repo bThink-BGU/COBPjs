@@ -327,7 +327,6 @@ class ContextEngineTest {
                 nullCase("select", "params", e -> e.select(e.start(), "SELECT 1", null)),
                 nullCase("changes", "before", e -> e.changes(null, e.start())),
                 nullCase("changes", "after", e -> e.changes(e.start(), null)),
-                nullCase("querySql", "name", e -> e.querySql(null)),
                 nullCase("db.query", "sql", e -> inEffect(e, session -> session.query(null, ParamSource.NONE))),
                 nullCase("db.exec", "params", e -> inEffect(e, session -> session.exec("DELETE FROM piece", null))));
     }
@@ -658,12 +657,6 @@ class ContextEngineTest {
         assertTrue(engine.cbtsOf("Other").isEmpty());
     }
 
-    @Test
-    void querySqlGivesTheTextOfANamedQuery() {
-        engine.defineQuery("WhitePawn", WHITE_PAWNS + ";");
-        assertEquals(WHITE_PAWNS, engine.querySql("WhitePawn"));
-        rejected(() -> engine.querySql("NoSuchQuery"), "NoSuchQuery");
-    }
 
     @Test
     void adoptReturnsTheCanonicalInstance() throws IOException, ClassNotFoundException {
@@ -707,7 +700,6 @@ class ContextEngineTest {
                 () -> engine.isQuery("WhitePawn"),
                 engine::cbts,
                 () -> engine.cbtsOf("WhitePawn"),
-                () -> engine.querySql("WhitePawn"),
                 () -> move(image, "a2", "a3"),
                 () -> engine.results(image, "WhitePawn"),
                 () -> engine.select(image, "SELECT 1", ParamSource.NONE),
