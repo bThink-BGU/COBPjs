@@ -1,5 +1,6 @@
 package il.ac.bgu.cs.bp.bpjs.context;
 
+import il.ac.bgu.cs.bp.bpjs.analysis.VerificationResult;
 import il.ac.bgu.cs.bp.bpjs.bprogramio.BProgramIO;
 import il.ac.bgu.cs.bp.bpjs.bprogramio.BProgramSyncSnapshotCloner;
 import il.ac.bgu.cs.bp.bpjs.exceptions.BPjsRuntimeException;
@@ -19,6 +20,7 @@ import java.util.stream.Collectors;
 
 import static il.ac.bgu.cs.bp.bpjs.context.TestSupport.program;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -193,6 +195,96 @@ class SerializationTest {
         for (BProgramSyncSnapshot continuation : List.of(read, copy)) {
             BProgramSyncSnapshot renamed = trigger(continuation, "rename");
             assertEquals(List.of("kitchen>kitchen 1/2", "office>lab 1/2"), selectable(renamed));
+        }
+    }
+
+    /** A regular b-thread whose store write is pending after an effect, and a live copy for every room entered. */
+    private static final String PENDING = String.join("\n",
+            "ctx.bthread('watch', 'Occupied', function (room) {",
+            "  sync({waitFor: named('go')})",
+            "  sync({request: Event('copy ' + room.id + ' count=' + bp.store.get('count'))})",
+            "})",
+            "bthread('w', function () {",
+            "  sync({request: Event('enter', {room: 'r2'})})",
+            "  bp.store.put('count', 1)",
+            "  sync({request: Event('go')})",
+            "  sync({request: Event('count=' + bp.store.get('count') + ' n=' + ctx.runQuery('Occupied').length)})",
+            "})");
+
+    private static final List<String> AFTER_ENTER =
+            List.of("go", "copy r1 count=1", "copy r2 count=1", "count=1 n=2");
+
+    /** Continues a snapshot taken after enter, and checks the store value and the context at the end. */
+    private void assertContinues(BProgramSyncSnapshot snapshot) throws InterruptedException {
+        for (String event : AFTER_ENTER) {
+            snapshot = trigger(snapshot, event);
+        }
+        assertTrue(snapshot.isStateValid());
+        assertTrue(snapshot.noBThreadsLeft());
+        assertEquals(1, ((Number) snapshot.getDataStore().get("count")).intValue());
+        ContextImage image = (ContextImage) image(snapshot);
+        assertEquals(List.of(List.of("r1"), List.of("r2")),
+                engine(snapshot.getBProgram())
+                        .select(image, "SELECT id FROM room WHERE occupied ORDER BY id", ParamSource.NONE)
+                        .rows().stream()
+                        .map(List::of)
+                        .collect(Collectors.toList()));
+    }
+
+    /** The snapshot after enter: its context is changed, and its store write is not applied yet. */
+    private BProgramSyncSnapshot pendingAfterEnter(BProgram bprog) throws InterruptedException {
+        BProgramSyncSnapshot before = start(bprog);
+        Object initial = image(before);
+        BProgramSyncSnapshot snapshot = trigger(before, "enter");
+        assertNotEquals(initial, image(snapshot));
+        assertFalse(snapshot.getDataStore().containsKey("count"));
+        assertEquals(1, ((Number) snapshot.getNextDataStore().get("count")).intValue());
+        return snapshot;
+    }
+
+    @Test
+    void aSnapshotWithAPendingStoreChangeContinuesAsTheOriginalDoes() throws Exception {
+        BProgram bprog = program(DAL, PENDING);
+        BProgramSyncSnapshot snapshot = pendingAfterEnter(bprog);
+
+        BProgramSyncSnapshot clone = BProgramSyncSnapshotCloner.clone(snapshot);
+        BProgramIO copyMode = BProgramIO.forCopying(bprog);
+        BProgramSyncSnapshot copied = copyMode.deserialize(copyMode.serialize(snapshot));
+        engine(bprog).setPortableSnapshots(true);
+        BProgramSyncSnapshot portable = roundTrip(snapshot);
+        engine(bprog).setPortableSnapshots(false);
+
+        for (BProgramSyncSnapshot continuation : List.of(clone, copied, portable)) {
+            assertEquals(snapshot, continuation);
+        }
+        for (BProgramSyncSnapshot continuation : List.of(snapshot, clone, copied, portable)) {
+            assertContinues(continuation);
+        }
+    }
+
+    @Test
+    void anotherBProgramContinuesASnapshotWithAPendingStoreChange() throws Exception {
+        BProgram writer = program(DAL, PENDING);
+        engine(writer).setPortableSnapshots(true);
+        byte[] bytes = new BProgramIO(writer).serialize(pendingAfterEnter(writer));
+        engine(writer).close();
+        BProgram reader = program(DAL, PENDING);
+        start(reader);
+
+        assertContinues(readBack(reader, bytes));
+    }
+
+    @Test
+    void aProgramWithPendingStoreChangesAndEffectsVerifies() {
+        // The states: before enter; before go; and after go, one for each set of the three events requested
+        // there that were already selected, 8 in all: 10 states. The edges: enter, go, and the 12 of the cube
+        // of three independent events: 14.
+        for (int i = 0; i < 2; i++) {
+            VerificationResult result = TestSupport.verify(program(DAL, PENDING));
+
+            assertFalse(result.isViolationFound(), () -> result.getViolation().orElseThrow().describe());
+            assertEquals(10, result.getScannedStatesCount(), "states");
+            assertEquals(14, result.getScannedEdgesCount(), "edges");
         }
     }
 

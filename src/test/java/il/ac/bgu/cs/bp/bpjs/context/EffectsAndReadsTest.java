@@ -15,6 +15,7 @@ import il.ac.bgu.cs.bp.bpjs.model.StringBProgram;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -187,6 +188,114 @@ class EffectsAndReadsTest {
                 "bp.store.put('mine', 7)",
                 "sync({request: Event('enter', {room: 'r1'})})",
                 "sync({request: Event('mine=' + bp.store.get('mine'))})")));
+    }
+
+    /**
+     * Runs and verifies a program with DAL: the run selects the given events, neither finds a violation, and two
+     * verifications scan the given numbers of states and edges.
+     */
+    private static void assertRunsAndVerifies(List<String> trace, int states, int edges, String... behaviour) {
+        String source = String.join("\n", behaviour);
+
+        TestSupport.Outcomes outcomes = runAndVerify(DAL, source);
+
+        outcomes.assertAgree();
+        assertEquals(trace, outcomes.runEvents);
+        assertTrue(outcomes.errors.isEmpty() && outcomes.failedAssertions.isEmpty());
+        for (VerificationResult result : List.of(outcomes.verification, verify(program(DAL, source)))) {
+            assertFalse(result.isViolationFound(), () -> result.getViolation().orElseThrow().describe());
+            assertEquals(states, result.getScannedStatesCount(), "states");
+            assertEquals(edges, result.getScannedEdgesCount(), "edges");
+        }
+    }
+
+    @Test
+    void aStoreWriteAndAnEffectOfTheSameStepAreBothSeenAfterTheEvent() {
+        // The write of count is pending when enter is selected, and the effect of enter changes the context.
+        // The states: before enter; after it, with the live copy of r1 requesting and w waiting for it; after
+        // the copy's event, with w requesting; after w's event, with no b-thread. One event leads from each of
+        // the first three to the next: 4 states, 3 edges.
+        assertRunsAndVerifies(List.of("enter", "copy count=1 n=1", "w count=1 n=1"), 4, 3,
+                "ctx.bthread('watch', 'Occupied', function (room) {",
+                "  sync({request: Event('copy count=' + bp.store.get('count')",
+                "      + ' n=' + ctx.runQuery('Occupied').length)})",
+                "})",
+                bthread("w",
+                        "bp.store.put('count', 1)",
+                        "sync({request: Event('enter', {room: 'r1'})})",
+                        "const seen = 'w count=' + bp.store.get('count') + ' n=' + ctx.runQuery('Occupied').length",
+                        "sync({waitFor: bp.EventSet('copies', function (e) { return e.name.startsWith('copy ') })})",
+                        "sync({request: Event(seen)})"));
+    }
+
+    @Test
+    void storeIncrementsAndEffectsOfSeveralStepsAreAllKept() {
+        String[] behaviour = {
+                "ctx.schema('CREATE TABLE tally(id INT PRIMARY KEY, n INT)')",
+                "ctx.populate('tally', [{id: 1, n: 0}])",
+                // the second step enters r2, which starts a live copy
+                "ctx.effect('step', 'UPDATE tally SET n = n + 1; UPDATE room SET occupied = TRUE WHERE id = :room')",
+                "function named(name) { return bp.EventSet(name, function (e) { return e.name == name }) }",
+                "function seen() {",
+                "  return 'count=' + bp.store.get('count') + ' n=' + ctx.runQuery('SELECT n FROM tally')[0].n",
+                "}",
+                "ctx.bthread('watch', 'Occupied', function (room) {",
+                "  sync({request: Event('copy ' + seen())})",
+                "  sync({waitFor: named('step')})",
+                "  sync({request: Event('later ' + seen())})",
+                "})",
+                bthread("w",
+                        "for (var i = 1; i <= 3; i++) {",
+                        "  bp.store.put('count', i)",
+                        "  sync({request: Event('step', {room: i == 2 ? 'r2' : 'none'})})",
+                        "  if (i == 2) sync({waitFor: named('copy count=2 n=2')})",
+                        "}",
+                        "sync({waitFor: named('later count=3 n=3')})",
+                        "sync({request: Event('w ' + seen())})")};
+        List<String> trace = List.of(
+                "step", "step", "copy count=2 n=2", "step", "later count=3 n=3", "w count=3 n=3");
+
+        // One event can be selected in each state, and no state repeats, so there is a state more than there are
+        // events: 7 states, 6 edges.
+        assertRunsAndVerifies(trace, 7, 6, behaviour);
+
+        BProgram bprog = program(DAL, String.join("\n", behaviour));
+        List<BEvent> events = new ArrayList<>();
+        BProgramSyncSnapshot end = TestSupport.runToLastSnapshot(bprog, events);
+        assertEquals(trace, events.stream().map(BEvent::getName).collect(Collectors.toList()));
+        assertEquals(3, ((Number) end.getDataStore().get("count")).intValue());
+        ContextImage image = (ContextImage) end.getDataStore().get(ContextBProgram.STORE_KEY);
+        Object[] tally = ContextBProgram.engineOf(bprog)
+                .select(image, "SELECT n FROM tally", ParamSource.NONE).rows().get(0);
+        assertEquals(3, ((Number) tally[0]).intValue());
+    }
+
+    @Test
+    void anEffectNeitherUndoesNorDelaysAPendingStoreChange() {
+        // Each write of mine is pending while an effect is applied: an SQL effect, which cannot name the store,
+        // and a function effect, whose calls of bp.store are refused. The one b-thread requests one event at a
+        // time, and no state repeats: a state before each of the four events and one after them, 4 edges.
+        assertRunsAndVerifies(List.of("enter", "mine=1 n=1", "leaveAll", "mine=2 n=0"), 5, 4,
+                "ctx.effect('leaveAll', function (db) {",
+                "  const refused = function (call) {",
+                "    try { call() } catch (e) { return String(e.message).includes('bp.store is not available') }",
+                "    return false",
+                "  }",
+                "  bp.ASSERT(refused(function () { bp.store.get('mine') }), 'read')",
+                "  bp.ASSERT(refused(function () { bp.store.put('mine', 99) }), 'put')",
+                "  bp.ASSERT(refused(function () { bp.store.remove('mine') }), 'remove')",
+                "  db.exec('UPDATE room SET occupied = FALSE')",
+                "})",
+                "function seen() {",
+                "  return 'mine=' + bp.store.get('mine') + ' n=' + ctx.runQuery('Occupied').length",
+                "}",
+                bthread("w",
+                        "bp.store.put('mine', 1)",
+                        "sync({request: Event('enter', {room: 'r1'})})",
+                        "sync({request: Event(seen())})",
+                        "bp.store.put('mine', 2)",
+                        "sync({request: Event('leaveAll')})",
+                        "sync({request: Event(seen())})"));
     }
 
     /** Its first statement changes a row before the second one fails, for the lack of :room. */
