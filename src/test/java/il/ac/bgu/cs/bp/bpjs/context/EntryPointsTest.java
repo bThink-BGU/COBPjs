@@ -55,15 +55,15 @@ class EntryPointsTest {
     }
 
     @Test
-    void debugableProgramNeedsTheLibrarySources() {
-        try (DebugableContextBProgram bprog = new DebugableContextBProgram("base.js", "context.js", DAL, BL)) {
+    void debuggableProgramNeedsTheLibrarySources() {
+        try (DebuggableContextBProgram bprog = new DebuggableContextBProgram("base.js", "context.js", DAL, BL)) {
             assertEquals(TRACE, run(bprog));
         }
     }
 
     @Test
-    void debugableProgramCanAskForPortableSnapshots() {
-        try (DebugableContextBProgram bprog = new DebugableContextBProgram("base.js", "context.js", DAL, BL)) {
+    void debuggableProgramCanAskForPortableSnapshots() {
+        try (DebuggableContextBProgram bprog = new DebuggableContextBProgram("base.js", "context.js", DAL, BL)) {
             bprog.setPortableSnapshots(true);
 
             assertTrue(bprog.getEngine().isPortableSnapshots());
@@ -76,7 +76,7 @@ class EntryPointsTest {
             assertThrows(UnsupportedOperationException.class,
                     () -> bprog.setStorageModificationStrategy(StorageModificationStrategy.PASSTHROUGH));
         }
-        try (DebugableContextBProgram bprog = new DebugableContextBProgram("base.js", "context.js", DAL, BL)) {
+        try (DebuggableContextBProgram bprog = new DebuggableContextBProgram("base.js", "context.js", DAL, BL)) {
             assertThrows(UnsupportedOperationException.class,
                     () -> bprog.setStorageModificationStrategy(StorageModificationStrategy.PASSTHROUGH));
         }
@@ -86,20 +86,20 @@ class EntryPointsTest {
     void theStrategyOfAnotherContextualProgramIsRejected() {
         try (ContextBProgram other = new ContextBProgram(DAL, BL);
              ContextBProgram bprog = new ContextBProgram(DAL, BL);
-             DebugableContextBProgram debugable = new DebugableContextBProgram("base.js", "context.js", DAL, BL)) {
+             DebuggableContextBProgram debuggable = new DebuggableContextBProgram("base.js", "context.js", DAL, BL)) {
             StorageModificationStrategy foreign = other.getStorageModificationStrategy();
 
             for (Executable setting : List.<Executable>of(() -> bprog.setStorageModificationStrategy(foreign),
-                    () -> debugable.setStorageModificationStrategy(foreign))) {
+                    () -> debuggable.setStorageModificationStrategy(foreign))) {
                 IllegalStateException e = assertThrows(IllegalStateException.class, setting);
                 assertTrue(e.getMessage().contains("another b-program"), e.getMessage());
             }
 
             // its own strategy may be set again
             bprog.setStorageModificationStrategy(bprog.getStorageModificationStrategy());
-            debugable.setStorageModificationStrategy(debugable.getStorageModificationStrategy());
+            debuggable.setStorageModificationStrategy(debuggable.getStorageModificationStrategy());
             assertEquals(TRACE, run(bprog));
-            assertEquals(TRACE, run(debugable));
+            assertEquals(TRACE, run(debuggable));
         }
     }
 
@@ -119,8 +119,8 @@ class EntryPointsTest {
     }
 
     @Test
-    void closeReleasesTheDatabaseOfADebugableProgram() {
-        DebugableContextBProgram bprog = new DebugableContextBProgram("base.js", "context.js", DAL, BL);
+    void closeReleasesTheDatabaseOfADebuggableProgram() {
+        DebuggableContextBProgram bprog = new DebuggableContextBProgram("base.js", "context.js", DAL, BL);
         TestSupport.SnapshotRecorder recorder = bprog.setEventSelectionStrategy(new TestSupport.SnapshotRecorder());
         run(bprog);
         ContextImage image = (ContextImage) recorder.snapshots().get(0).getDataStore()
