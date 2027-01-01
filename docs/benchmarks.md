@@ -43,9 +43,9 @@ SQL context at `15caa9b` (the benchmark is part of the tree).
 - AMD Ryzen 9 5900X (12 cores, 24 logical processors), 128 GB RAM.
 - Windows 11 Pro 10.0.26300, power plan "Balanced".
 - Java HotSpot 25.0.5.1 LTS, default options (G1, maximum heap about 30 GiB), Maven 3.10.3.
-- The JVM options were the defaults, except that security software on the machine attaches an agent to every JVM
-  (`-agentpath`). It was attached in the recorded runs of this re-measurement; whether it was attached in the earlier
-  runs, and what it costs, was not checked.
+- The JVM options were the defaults, except that security software on the machine adds an agent to the JVM
+  (`-agentpath`). It was attached in the recorded runs of this re-measurement and in a JVM started as the timed runs
+  were; whether it was attached in the earlier runs, and what it costs, was not checked.
 - A desktop machine that was not reserved for the measurement: other programs may have been running.
 
 ## Libraries
