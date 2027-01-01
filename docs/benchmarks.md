@@ -22,8 +22,7 @@ SQL context at `cd01109`, with the benchmark added on top (no change under `src/
 - This is one program, and it defines no effect.
 - The two sides run different BPjs versions (0.13.0 and 0.15.0-cobp-hook) and Rhino versions (1.8.0 and 1.9.1).
 - The new side's own BPjs build is part of its time: on this case it took 11.0 s and 6.8 s longer than the 0.15.0
-  release with the hook, in two pairs of cold runs. So not all of the new side's time is due to the context layer;
-  how much of the gap to the old side the build explains was not measured.
+  release with the hook, in two pairs of cold runs. How much of the gap to the old side the build explains was not measured.
 
 **Not comparable**
 
