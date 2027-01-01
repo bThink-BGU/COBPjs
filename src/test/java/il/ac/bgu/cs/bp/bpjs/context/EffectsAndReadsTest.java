@@ -17,6 +17,7 @@ import java.util.stream.Collectors;
 
 import static il.ac.bgu.cs.bp.bpjs.context.TestSupport.program;
 import static il.ac.bgu.cs.bp.bpjs.context.TestSupport.run;
+import static il.ac.bgu.cs.bp.bpjs.context.TestSupport.runAndVerify;
 import static il.ac.bgu.cs.bp.bpjs.context.TestSupport.runToError;
 import static il.ac.bgu.cs.bp.bpjs.context.TestSupport.verify;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -582,6 +583,97 @@ class EffectsAndReadsTest {
             assertThrows(UnsupportedOperationException.class,
                     () -> bprog.setStorageModificationStrategy(StorageModificationStrategy.PASSTHROUGH));
         }
+    }
+
+    private static final String GO_DAL = String.join("\n",
+            "ctx.schema(`CREATE TABLE t(id INT PRIMARY KEY)`)",
+            "ctx.populate('t', [{id: 1}])",
+            "ctx.query('T', `SELECT * FROM t`)");
+
+    @Test
+    void anEffectThatChangesItsEventDoesNotKeepAnEndedCopyAlive() {
+        TestSupport.Outcomes outcomes = runAndVerify(GO_DAL,
+                "ctx.effect('go', function (db, e) { e.data.done = true; db.exec('DELETE FROM t') })",
+                "ctx.bthread('copy', 'T', function (seed) {",
+                "  sync({request: Event('go', {done: false})})",
+                "  bp.ASSERT(false, 'the ended copy continued')",
+                "})");
+
+        outcomes.assertAgree();
+        assertEquals(List.of("go"), outcomes.runEvents);
+        assertFalse(outcomes.verification.isViolationFound());
+    }
+
+    @Test
+    void bthreadsDoNotSeeWhatAnEffectDidToItsEvent() {
+        TestSupport.Outcomes outcomes = runAndVerify(GO_DAL,
+                "ctx.effect('go', function (db, e) {",
+                "  e.data.done = true",
+                "  e.data.nested.list.push(2)",
+                "  e.data.nested.list[0] = 9",
+                "  e.data.added = {}",
+                "  e.data = null",
+                "})",
+                bthread("bt", "sync({request: Event('go', {done: false, nested: {list: [1]}})})"),
+                bthread("waiter",
+                        "const e = sync({waitFor: bp.EventSet('go', function (x) { return x.name == 'go' })})",
+                        "bp.ASSERT(JSON.stringify(e.data) == '{\"done\":false,\"nested\":{\"list\":[1]}}',",
+                        "    'changed to ' + JSON.stringify(e.data))"));
+
+        outcomes.assertAgree();
+        assertFalse(outcomes.verification.isViolationFound(),
+                () -> outcomes.verification.getViolation().orElseThrow().describe());
+    }
+
+    @Test
+    void anEffectDoesNotSeeWhatThePreviousOneDidToTheEvent() {
+        TestSupport.Outcomes outcomes = runAndVerify(GO_DAL,
+                "ctx.effect('go', function (db, e) { bp.ASSERT(e.data.n === 0, 'n=' + e.data.n); e.data.n++ })",
+                bthread("bt",
+                        "const go = Event('go', {n: 0})",
+                        "sync({request: go})",
+                        "sync({request: go})"));
+
+        outcomes.assertAgree();
+        assertEquals(List.of("go", "go"), outcomes.runEvents);
+        assertFalse(outcomes.verification.isViolationFound());
+    }
+
+    @Test
+    void aSeedInTheEventOfAnEffectIsTheSameLiveSeed() {
+        assertEquals(List.of("go"), run(program(GO_DAL,
+                "const given = []",
+                "ctx.effect('go', function (db, e) {",
+                "  bp.ASSERT(ctx.isActive(e.data.list[0].seed), 'not a live seed')",
+                "  given.push(e.data.list[0].seed)",
+                "})",
+                "ctx.bthread('copy', 'T', function (seed) {",
+                "  sync({request: Event('go', {list: [{seed: seed}]})})",
+                "  bp.ASSERT(given[0] === seed, 'another object')",
+                "})")));
+    }
+
+    @Test
+    void theCopyOfAnEventKeepsWhatItsDataIs() {
+        TestSupport.Outcomes outcomes = runAndVerify(GO_DAL,
+                "ctx.effect('text', function (db, e) { bp.ASSERT(e.name == 'text' && e.data == 'a', e.name + ' ' + e.data) })",
+                "ctx.effect('none', function (db, e) { bp.ASSERT(e.data === null, 'none: ' + e.data) })",
+                "ctx.effect('object', function (db, e) {",
+                "  bp.ASSERT(e.data.one === e.data.other, 'one object twice')",
+                "  bp.ASSERT(e.data.twice === 2, 'getter')",
+                "  bp.ASSERT(e.data.list.length === 3 && !(1 in e.data.list), 'sparse array')",
+                "})",
+                bthread("bt",
+                        "sync({request: Event('text', 'a')})",
+                        "sync({request: Event('none')})",
+                        "const data = {n: 1, get twice() { return 2 * this.n }, list: [1, , 3]}",
+                        "data.one = data.other = {}",
+                        "const e = bp.Event('object', data)",
+                        "sync({request: e})"));
+
+        assertTrue(outcomes.errors.isEmpty(), outcomes.errors::toString);
+        assertTrue(outcomes.failedAssertions.isEmpty(), () -> outcomes.failedAssertions.get(0).getMessage());
+        assertEquals(List.of("text", "none", "object"), outcomes.runEvents);
     }
 
     @Test

@@ -3,6 +3,7 @@ package il.ac.bgu.cs.bp.bpjs.context;
 import il.ac.bgu.cs.bp.bpjs.exceptions.BPjsRuntimeException;
 import org.mozilla.javascript.Context;
 import org.mozilla.javascript.NativeArray;
+import org.mozilla.javascript.NativeObject;
 import org.mozilla.javascript.ScriptRuntime;
 import org.mozilla.javascript.Scriptable;
 import org.mozilla.javascript.ScriptableObject;
@@ -52,6 +53,11 @@ public final class ContextJsProxy {
     public void defineCbt(String name, String queryName, boolean endWithContext) {
         checkDefining("ctx.bthread");
         engine.defineCbt(name, queryName, endWithContext);
+    }
+
+    /** Whether a value is a plain JS object or array, which an effect gets a copy of. */
+    public boolean isPlain(Object value) {
+        return value instanceof NativeObject || value instanceof NativeArray;
     }
 
     /** Whether the result a seed stands for is in the context. */

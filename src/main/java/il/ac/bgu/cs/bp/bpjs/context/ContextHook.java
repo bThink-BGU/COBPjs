@@ -124,10 +124,17 @@ final class ContextHook implements SyncSnapshotHook {
     }
 
     private static void callJs(ContextEngine.EffectSession session, BEvent selected, Scriptable globalScope) {
-        Function dispatcher = (Function) ScriptableObject.getProperty(globalScope, "__cobp_effect__");
-        dispatcher.call(Context.getCurrentContext(), globalScope, globalScope, new Object[]{
+        // The effect gets a copy of the event: the event itself is part of b-threads' sync statements and of
+        // stored states, which must not change with what the effect does to it.
+        Object data = call(globalScope, "__cobp_copy__", selected.getData());
+        call(globalScope, "__cobp_effect__",
                 selected.getName(),
                 Context.javaToJS(new EffectDbProxy(session), globalScope),
-                Context.javaToJS(selected, globalScope)});
+                Context.javaToJS(new BEvent(selected.getName(), data), globalScope));
+    }
+
+    private static Object call(Scriptable globalScope, String function, Object... arguments) {
+        Function dispatcher = (Function) ScriptableObject.getProperty(globalScope, function);
+        return dispatcher.call(Context.getCurrentContext(), globalScope, globalScope, arguments);
     }
 }

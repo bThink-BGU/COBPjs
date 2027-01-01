@@ -9,6 +9,12 @@
 let __cobp_effect__
 
 /**
+ * Copies the plain objects and arrays of event data; every other value is kept.
+ * @param data
+ */
+let __cobp_copy__
+
+/**
  * Starts a live copy of a contextual b-thread.
  * @param {string} liveCopyName
  * @param {string} cbtName
@@ -40,6 +46,33 @@ const ctx = (function () {
             throw new Error(call + ': the parameters must be an object, not ' + value)
         }
         return value
+    }
+
+    function copy(value, copies) {
+        if (!ctx_proxy.isPlain(value)) {
+            return value
+        }
+        if (copies.has(value)) {
+            return copies.get(value)
+        }
+        const array = Array.isArray(value)
+        const result = array ? new Array(value.length) : Object.create(Object.getPrototypeOf(value))
+        copies.set(value, result)
+        Object.getOwnPropertyNames(value).forEach(function (name) {
+            if (array && name === 'length') {
+                return
+            }
+            const property = Object.getOwnPropertyDescriptor(value, name)
+            if ('value' in property) {
+                property.value = copy(property.value, copies)
+            }
+            Object.defineProperty(result, name, property)
+        })
+        return result
+    }
+
+    __cobp_copy__ = function (data) {
+        return copy(data, new Map())
     }
 
     __cobp_effect__ = function (eventName, db, event) {

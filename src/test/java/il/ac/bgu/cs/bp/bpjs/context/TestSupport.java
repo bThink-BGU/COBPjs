@@ -1,6 +1,10 @@
 package il.ac.bgu.cs.bp.bpjs.context;
 
 import il.ac.bgu.cs.bp.bpjs.analysis.DfsBProgramVerifier;
+import il.ac.bgu.cs.bp.bpjs.analysis.ExecutionTrace;
+import il.ac.bgu.cs.bp.bpjs.analysis.ExecutionTraceInspection;
+import il.ac.bgu.cs.bp.bpjs.analysis.ExecutionTraceInspections;
+import il.ac.bgu.cs.bp.bpjs.analysis.violations.Violation;
 import il.ac.bgu.cs.bp.bpjs.analysis.VerificationResult;
 import il.ac.bgu.cs.bp.bpjs.execution.BProgramRunner;
 import il.ac.bgu.cs.bp.bpjs.execution.listeners.BProgramRunnerListenerAdapter;
@@ -13,6 +17,7 @@ import il.ac.bgu.cs.bp.bpjs.model.eventselection.EventSelectionResult;
 import il.ac.bgu.cs.bp.bpjs.model.eventselection.SimpleEventSelectionStrategy;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -93,11 +98,81 @@ final class TestSupport {
     }
 
     static VerificationResult verify(BProgram bprog) {
+        return verify(new DfsBProgramVerifier(), bprog);
+    }
+
+    private static VerificationResult verify(DfsBProgramVerifier verifier, BProgram bprog) {
         try {
-            return new DfsBProgramVerifier().verify(bprog);
+            return verifier.verify(bprog);
         } catch (Exception e) {
             throw new AssertionError("Verification failed: " + e.getMessage(), e);
         }
+    }
+
+    /** What running and what verifying one program gave. */
+    static final class Outcomes {
+        /** The names of the events the run selected, in order. */
+        final List<String> runEvents;
+        /** The errors the run's listener got. */
+        final List<Exception> errors;
+        /** The failed assertions the run's listener got. */
+        final List<SafetyViolationTag> failedAssertions;
+        final VerificationResult verification;
+        /** The event names of every trace the verification inspected or reported. */
+        final Set<List<String>> verifiedPaths;
+
+        private Outcomes(List<String> runEvents, List<Exception> errors, List<SafetyViolationTag> failedAssertions,
+                VerificationResult verification, Set<List<String>> verifiedPaths) {
+            this.runEvents = runEvents;
+            this.errors = errors;
+            this.failedAssertions = failedAssertions;
+            this.verification = verification;
+            this.verifiedPaths = verifiedPaths;
+        }
+
+        private boolean runViolated() {
+            return !errors.isEmpty() || !failedAssertions.isEmpty();
+        }
+
+        /** Both found a violation or neither did, and the run is a path the verification explored. */
+        void assertAgree() {
+            String found = verification.getViolation().map(Violation::describe).orElse("no violation");
+            if (runViolated() != verification.isViolationFound()) {
+                throw new AssertionError("The run gave " + errors + " " + failedAssertions.stream()
+                        .map(SafetyViolationTag::getMessage).collect(Collectors.toList())
+                        + " after " + runEvents + ", but verification gave: " + found);
+            }
+            if (!verifiedPaths.contains(runEvents)) {
+                throw new AssertionError("Verification did not explore " + runEvents + ", only " + verifiedPaths);
+            }
+        }
+    }
+
+    /** Runs a program and verifies it, each in a b-program of its own. */
+    static Outcomes runAndVerify(String... jsSources) {
+        List<BEvent> events = new ArrayList<>();
+        List<Exception> errors = new ArrayList<>();
+        List<SafetyViolationTag> failedAssertions = new ArrayList<>();
+        run(program(jsSources), events, errors, failedAssertions);
+
+        Set<List<String>> paths = new HashSet<>();
+        DfsBProgramVerifier verifier = new DfsBProgramVerifier();
+        ExecutionTraceInspections.DEFAULT_SET.forEach(verifier::addInspection);
+        verifier.addInspection(ExecutionTraceInspection.named("recorder", trace -> {
+            paths.add(eventNames(trace));
+            return Optional.empty();
+        }));
+        VerificationResult result = verify(verifier, program(jsSources));
+        result.getViolation().ifPresent(violation -> paths.add(eventNames(violation.getCounterExampleTrace())));
+        return new Outcomes(events.stream().map(BEvent::getName).collect(Collectors.toList()), errors,
+                failedAssertions, result, paths);
+    }
+
+    private static List<String> eventNames(ExecutionTrace trace) {
+        return trace.getNodes().stream()
+                .flatMap(node -> node.getEvent().stream())
+                .map(BEvent::getName)
+                .collect(Collectors.toList());
     }
 
     /** Selects events as usual, and keeps every snapshot it selects from. */

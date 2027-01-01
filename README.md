@@ -181,6 +181,7 @@ In a function effect only:
 **Effects**
 
 * An effect runs once for each selected event that has its name. Events without an effect do not touch the context.
+* A function effect gets its own copy of the event. Changing the event, or the plain objects and arrays in its data, has no effect outside the function; other values, such as rows and seeds, are not copied.
 * Effects, `ctx.exec` and `db.exec` accept only `INSERT`, `UPDATE`, `DELETE` and `MERGE` (not `TRUNCATE`).
 * One effect is one transaction. If a statement fails or the function throws, the context is unchanged and the run reports an error; verification reports a violation. A failed statement fails the effect even if the function caught the error.
 * A failed `bp.ASSERT` in a function effect is a failed assertion.
