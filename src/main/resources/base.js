@@ -42,7 +42,10 @@ function bthread(name, data, fn) {
     if (!data.interrupt) {
         data.interrupt = [];
     }
-    bp.registerBThread(name, data, function () {
+    // The data is set by the b-thread itself: BPjs gives a b-thread that is registered with data no store proxy
+    // until its first sync, and bp.fork() before that sync throws.
+    bp.registerBThread(name, function () {
+        bp.thread.data = data;
         if (!data.syncDecorator) {
             data.syncDecorator = __sync__;
         }
