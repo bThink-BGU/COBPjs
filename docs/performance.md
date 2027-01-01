@@ -8,7 +8,7 @@
 
 ## Benchmarks against the earlier implementation
 
-The measurements on this page were taken on 2026-12-31 and 2027-01-01 with the earlier implementation, which applied effects through a hook in BPjs. The current implementation applies them in a step of BPjs's storage strategy, and has not been measured again.
+These measurements were taken on 2026-12-31 and 2027-01-01. Their "New" side is the SQL context as it was then, which applied effects through a hook in BPjs. The current implementation applies them in a step of BPjs's storage strategy, and has not been measured again.
 
 The full results, method and limits are in [docs/benchmarks.md](https://github.com/bThink-BGU/COBPjs/blob/develop/docs/benchmarks.md).
 

@@ -326,9 +326,16 @@ now harmless.
 > Note (2027-01-01): the hook described in this section was replaced. Effects are
 > applied, live copies ended and new ones started in the event step of BPjs's
 > `StorageModificationStrategy` (`eventSelected(event, snapshot, bthreads)`),
-> implemented by `ContextStorageStrategy`. This also supersedes what the note of
-> 2027-01-01 (2) at the end says about the hook remaining. The rest of the design
-> is unchanged.
+> implemented by `ContextStorageStrategy`. The start, outside the event step, is
+> done by `ContextStorageStrategy.start(bprog)`, which puts the first context image
+> into the store and starts a live copy for every result of each contextual
+> b-thread's query, before the program's b-threads run. In a step, the whole
+> strategy step runs first (the effect is applied, departed live copies are removed
+> from the set of b-threads and new ones are registered), and BPjs then, after
+> applying the step's store changes, ends the removed b-threads together with
+> those the event interrupts. This supersedes what the note of 2027-01-01 (2) at
+> the end says about the hook remaining and about the order in a step. The rest of
+> the design is unchanged.
 
 One general extension point, on a new branch of the BPjs repository.
 

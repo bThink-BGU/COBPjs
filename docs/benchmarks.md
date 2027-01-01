@@ -1,6 +1,6 @@
 # Benchmarks: the SQL context against the old implementation
 
-The measurements on this page were taken on 2026-12-31 and 2027-01-01 with the earlier implementation, which applied effects through a hook in BPjs. The current implementation applies them in a step of BPjs's storage strategy, and has not been measured again.
+These measurements were taken on 2026-12-31 and 2027-01-01. Their "New" side is the SQL context as it was then, which applied effects through a hook in BPjs. The current implementation applies them in a step of BPjs's storage strategy, and has not been measured again.
 
 "Old" is `deprecated-master` (`86f82df`): context entities in the BPjs store, queries as JS predicates. "New" is the
 SQL context at `cd01109`, with the benchmark added on top (no change under `src/main`).
