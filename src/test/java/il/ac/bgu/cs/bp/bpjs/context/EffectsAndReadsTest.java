@@ -910,10 +910,7 @@ class EffectsAndReadsTest {
         assertContextUnchanged(bprog, recorder.snapshots().get(0));
     }
 
-    /**
-     * An interrupt handler runs outside b-threads and hooks, where bp.store does not fail unless the effect of an
-     * earlier event left it refused.
-     */
+    /** The interrupt handler of a later event reads the store, which the effect before it was refused. */
     @Test
     void theRefusalOfBpStoreDoesNotOutlastTheEffect() {
         assertEquals(List.of("go", "stop"), runWithDal(

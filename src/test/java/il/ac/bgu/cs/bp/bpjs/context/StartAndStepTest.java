@@ -119,8 +119,7 @@ public class StartAndStepTest {
             assertTrue(early.contains("The context was already started"), early);
             // and from a b-thread, which runs after it
             String late = runToError(program(DAL, bthread("env", call))).getMessage();
-            assertTrue(late.contains("The context was already started")
-                    || late.contains("only from top-level"), late);
+            assertTrue(late.contains("The context was already started"), late);
         }
         assertEquals(List.of(), LOG);
     }
