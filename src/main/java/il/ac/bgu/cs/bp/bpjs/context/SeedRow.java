@@ -11,12 +11,9 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * The row a live copy is given. It stands for one result of a query: it holds the result's identity, and
- * reads the other columns from the context of whoever asks, so it always shows the current values. While an
- * effect is applied, those are the values from before the effect.
- * <p>
- * It is part of states that BPjs copies and compares, so it holds no context and no engine. It finds the
- * engine of the reading b-program through its parent scope.
+ * The row a live copy is given: it holds the identity of one result of a query, and reads the other columns from
+ * the context of whoever asks (while an effect is applied, the context before it). BPjs copies and compares it
+ * with the states, so it holds no context or engine, and finds the engine through its parent scope.
  */
 final class SeedRow extends ContextRow {
 

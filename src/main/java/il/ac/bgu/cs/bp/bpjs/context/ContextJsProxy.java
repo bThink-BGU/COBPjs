@@ -17,7 +17,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/** In the global scope as ctx_proxy: what context.js calls. */
+/** The {@code ctx_proxy} object of the global scope, through which context.js reaches the engine. */
 public final class ContextJsProxy {
 
     final ContextEngine engine;
@@ -70,7 +70,7 @@ public final class ContextJsProxy {
         return ((SeedRow) seed).isIn(engine);
     }
 
-    /** A row with the current values of a seed, which keeps them. */
+    /** A row that keeps the current values of a seed; a row that already keeps its values is returned as is. */
     public Object freeze(Object seedOrRow) {
         if (seedOrRow instanceof ValueRow) {
             return seedOrRow;
@@ -83,6 +83,10 @@ public final class ContextJsProxy {
         return jsRow(currentScope(), seed.columns(engine).toArray(String[]::new), values);
     }
 
+    /**
+     * Reads a named query or a statement: through the effect's session in a function effect, and otherwise from
+     * the image visible on this thread.
+     */
     public Object runQuery(String nameOrSql, Object jsParamsOrNull) {
         // refused even if the result is cached, which depends on what was read before
         if (ContextAccess.isApplyingSqlEffect()) {

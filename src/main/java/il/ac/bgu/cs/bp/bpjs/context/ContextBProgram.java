@@ -16,9 +16,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
 
-/** A b-program of JS resources with a context. */
+/** A b-program of JS resources with a context. Closing it releases the context's database. */
 public class ContextBProgram extends ResourceBProgram implements AutoCloseable {
 
+    /** The store key that holds the context; b-threads may not write it. */
     public static final String STORE_KEY = "COBP.context";
 
     private static final List<String> LIBRARIES = List.of("base.js", "context.js");
@@ -57,6 +58,9 @@ public class ContextBProgram extends ResourceBProgram implements AutoCloseable {
      * {@value #STORE_KEY}. So a b-program that already has a strategy of its own is refused, and on a plain
      * {@link BProgram} the strategy must not be replaced afterwards.
      *
+     * @param addLibrarySources whether to prepend {@code base.js} and {@code context.js}; false if the program's
+     *                          sources include them.
+     * @return the engine of the context, which the caller closes.
      * @throws IllegalStateException if the b-program is set up, has the context already, or has a storage
      *                               modification strategy other than BPjs's default.
      */

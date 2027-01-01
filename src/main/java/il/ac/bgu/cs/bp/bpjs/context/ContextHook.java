@@ -93,10 +93,9 @@ final class ContextHook implements SyncSnapshotHook {
     }
 
     /**
-     * The name of the live copy of a contextual b-thread for one result: the contextual b-thread's name and
-     * the identity values. Live copies are removed by name, so no two of them, of the same contextual
-     * b-thread or of different ones, get the same name: a backslash is written twice and {@code [} after a
-     * backslash, and in identity values so is a comma. SQL NULL is written {@code \N}, unlike any string.
+     * The name of the live copy of a contextual b-thread for one result. Live copies are removed by name, so no
+     * two may get the same one: a backslash, {@code [} and, in identity values, a comma are escaped with a
+     * backslash, and SQL NULL is written {@code \N}, unlike any string.
      */
     static String liveCopyName(String cbtName, List<Object> identity) {
         return "Live copy: " + escaped(cbtName) + " [" + identity.stream()

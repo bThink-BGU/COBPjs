@@ -6,8 +6,8 @@ import java.io.Serializable;
 import java.util.function.Supplier;
 
 /**
- * Passed to effect functions as db. A program can keep it after its effect, so it can be part of a state
- * that BPjs copies. The copy has no session, and like the original it can no longer be used.
+ * What the {@code db} object of a function effect calls. A program can keep {@code db} after its effect, so this
+ * can be part of a state that BPjs copies. The copy has no session, and like the original it cannot be used.
  */
 public final class EffectDbProxy implements Serializable {
 

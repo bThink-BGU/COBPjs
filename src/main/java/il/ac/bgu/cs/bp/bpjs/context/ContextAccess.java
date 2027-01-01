@@ -6,7 +6,7 @@ import il.ac.bgu.cs.bp.bpjs.execution.jsproxy.MapProxy;
 
 import java.util.function.Supplier;
 
-/** Finds the context a read should use on the calling thread. */
+/** Finds the context image or effect session that a read on the calling thread should use. */
 final class ContextAccess {
 
     private static final ThreadLocal<ContextEngine.EffectSession> EFFECT_SESSION = new ThreadLocal<>();
