@@ -14,6 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -155,9 +156,11 @@ class EntryPointsTest {
                 .map(line -> line.split("\\s+")[0])
                 .collect(Collectors.toList());
 
-        assertEquals(Set.of("-", "-v", "--verify", "--liveness", "--full-state-storage", "--max-trace-length=<value>",
-                "--use_sync_priority_ess"), Set.copyOf(listed));
-        assertEquals(7, listed.size(), "one line each");
+        List<String> parsed = Arrays.stream(CliRunner.Option.values())
+                .map(CliRunner.Option::usageName)
+                .collect(Collectors.toList());
+        assertEquals(Set.copyOf(parsed), Set.copyOf(listed));
+        assertEquals(parsed.size(), listed.size(), "one line each");
     }
 
     /** What CliRunner prints for a file with the given program. */

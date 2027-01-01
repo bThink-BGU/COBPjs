@@ -58,6 +58,34 @@ import org.mozilla.javascript.Scriptable;
  */
 public class CliRunner {
 
+    /** The switches that the parser knows; the usage text lists each of them. */
+    enum Option {
+        STDIN("-"),
+        VERBOSE("-v"),
+        VERIFY("--verify"),
+        LIVENESS("--liveness"),
+        FULL_STATE_STORAGE("--full-state-storage"),
+        MAX_TRACE_LENGTH("--max-trace-length", true),
+        SYNC_PRIORITY_ESS("--use_sync_priority_ess");
+
+        private final String flag;
+        private final boolean takesValue;
+
+        Option(String flag) {
+            this(flag, false);
+        }
+
+        Option(String flag, boolean takesValue) {
+            this.flag = flag;
+            this.takesValue = takesValue;
+        }
+
+        /** The option as the usage text writes it. */
+        String usageName() {
+            return takesValue ? flag + "=<value>" : flag;
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         if (args.length == 0) {
             printUsageAndExit();
@@ -66,7 +94,7 @@ public class CliRunner {
             @Override
             protected void setupProgramScope(Scriptable scope) {
                 for (String arg : args) {
-                    if (arg.equals("-")) {
+                    if (arg.equals(Option.STDIN.flag)) {
                         println(" [READ] stdin");
                         try {
                             evaluate(System.in, "stdin", Context.getCurrentContext());
@@ -121,27 +149,27 @@ public class CliRunner {
         ContextEngine engine = ContextBProgram.install(bpp, true);
         try {
             EventSelectionStrategy ess = new SimpleEventSelectionStrategy();
-            if (switchPresent("--use_sync_priority_ess", args)) {
+            if (switchPresent(Option.SYNC_PRIORITY_ESS, args)) {
                 ess = new PrioritizedBSyncEventSelectionStrategy();
             }
-            if (switchPresent("--verify", args)) {
+            if (switchPresent(Option.VERIFY, args)) {
                 bpp.setEventSelectionStrategy(ess);
                 DfsBProgramVerifier vfr = new DfsBProgramVerifier();
-                vfr.setDebugMode(switchPresent("-v", args));
+                vfr.setDebugMode(switchPresent(Option.VERBOSE, args));
                 vfr.setProgressListener(new PrintDfsVerifierListener());
 
-                if (switchPresent("--full-state-storage", args)) {
+                if (switchPresent(Option.FULL_STATE_STORAGE, args)) {
                     println("Using full state storage");
                     vfr.setVisitedStateStore(new BThreadSnapshotVisitedStateStore());
                 } else {
                     vfr.setVisitedStateStore(new BProgramSnapshotVisitedStateStore());
                 }
-                if (switchPresent("--liveness", args)) {
+                if (switchPresent(Option.LIVENESS, args)) {
                     vfr.addInspection(ExecutionTraceInspections.HOT_SYSTEM);
                     vfr.addInspection(ExecutionTraceInspections.HOT_BTHREADS);
                     vfr.addInspection(ExecutionTraceInspections.HOT_TERMINATIONS);
                 }
-                String maxDepthStr = keyForValue("--max-trace-length", args);
+                String maxDepthStr = keyForValue(Option.MAX_TRACE_LENGTH, args);
                 if (maxDepthStr != null) {
                     try {
                         long maxDepth = Long.parseLong(maxDepthStr.trim());
@@ -193,11 +221,11 @@ public class CliRunner {
                 }
 
             } else {
-                if (switchPresent("-v", args))
+                if (switchPresent(Option.VERBOSE, args))
                     ess = new LoggingEventSelectionStrategyDecorator(ess);
                 bpp.setEventSelectionStrategy(ess);
                 BProgramRunner bpr = new BProgramRunner(bpp);
-                if (!switchPresent("-v", args)) {
+                if (!switchPresent(Option.VERBOSE, args)) {
                     bpr.addListener(new PrintBProgramRunnerListener());
                 }
 
@@ -211,11 +239,12 @@ public class CliRunner {
     /**
      * @return {@code true} iff the passed switch is present in args.
      */
-    private static boolean switchPresent(String aSwitch, String[] args) {
-        return Arrays.stream(args).anyMatch(s -> s.trim().equals(aSwitch));
+    private static boolean switchPresent(Option aSwitch, String[] args) {
+        return Arrays.stream(args).anyMatch(s -> s.trim().equals(aSwitch.flag));
     }
 
-    private static String keyForValue(String aKey, String args[]) {
+    private static String keyForValue(Option option, String args[]) {
+        String aKey = option.flag;
         for (int idx = 0; idx < args.length; idx++) {
             if (args[idx].startsWith(aKey + "=")) {
                 String[] comps = args[idx].split("=", 2);
