@@ -544,6 +544,7 @@ class ContextEngineTest {
             assertEquals(3, content(image).size());
         }
     }
+
     @Test
     void theOriginalErrorSurvivesAFailingRollback() {
         engine.defineEffect("Js", null);

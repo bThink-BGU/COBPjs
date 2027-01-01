@@ -337,6 +337,7 @@ class EffectsAndReadsTest {
         assertFalse(result.isViolationFound(), () -> result.getViolation().orElseThrow().describe());
         assertTrue(result.getScannedStatesCount() < 10, "states: " + result.getScannedStatesCount());
     }
+
     @Test
     void namedQueriesTakeNoParameters() {
         assertEquals(List.of("threw"), runWithDal(bthread("bt",
@@ -663,6 +664,7 @@ class EffectsAndReadsTest {
             assertTrue(message.contains(call[0] + ": "), call[1] + ": " + message);
         }
     }
+
     /** Values that fail when turned into text the usual way. */
     private static final String[] UNPRINTABLE = {
             "Object.create(null)",
@@ -710,6 +712,7 @@ class EffectsAndReadsTest {
             assertTrue(message.contains(c[1]), c[0] + ": " + message);
         }
     }
+
     /** The misuse is a violation when verified, and reaches the listener's error when run. */
     private static void assertMisuseIsAViolation(String misuse, String messagePart) {
         TestSupport.Outcomes outcomes = runAndVerify(DAL, bthread("bt",

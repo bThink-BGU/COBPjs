@@ -82,6 +82,8 @@ final class ContextDatabase implements AutoCloseable {
     /** By table name in lower case; null until read, and again after DDL. */
     private Map<String, Table> catalog;
     private boolean closed;
+    /** The statements of the last {@link #executeDdl} that ran to their end. */
+    private int ddlStatementsRun;
 
     ContextDatabase() {
         String url = "jdbc:h2:mem:cobp_" + UUID.randomUUID().toString().replace("-", "")
@@ -106,10 +108,12 @@ final class ContextDatabase implements AutoCloseable {
     void executeDdl(String sql) {
         checkOpen();
         catalog = null;
+        ddlStatementsRun = 0;
         try {
             for (String statement : SqlText.splitStatements(sql)) {
                 try (Statement s = connection.createStatement()) {
                     s.execute(statement);
+                    ddlStatementsRun++;
                 } catch (SQLException e) {
                     throw failure(statement, e);
                 }
@@ -122,6 +126,16 @@ final class ContextDatabase implements AutoCloseable {
         rejectGeneratedIds();
         rejectHiddenBehaviour();
         rejectIndirectReads();
+    }
+
+    int ddlStatementsRun() {
+        return ddlStatementsRun;
+    }
+
+    /** The statements that would define the tables, views and so on as they are now, without their rows. */
+    String definitionScript() {
+        checkOpen();
+        return String.join("\n", strings("SCRIPT NODATA"));
     }
 
     /**

@@ -64,6 +64,7 @@ const ctx = (function () {
         }
         return value
     }
+
     function copy(value, copies) {
         if (!ctx_proxy.isPlain(value)) {
             return value

@@ -129,8 +129,9 @@ public class CatchableErrorsTest {
         return engine;
     }
 
-    private static List<Object> ids(ContextEngine engine, ContextImage image) {
-        return engine.select(image, "SELECT id FROM item LIMIT 10", ParamSource.NONE).rows().stream()
+    /** The ids in the order the database holds the rows. */
+    private static List<Object> storageOrder(ContextEngine engine) {
+        return engine.database().select("SELECT id FROM item ORDER BY _ROWID_", ParamSource.NONE).rows().stream()
                 .map(row -> row[0]).collect(Collectors.toList());
     }
 
@@ -139,17 +140,20 @@ public class CatchableErrorsTest {
         try (ContextEngine engine = engineOfItems()) {
             ContextImage initial = engine.start();
 
-            ContextImage after = engine.applyEffect(initial, "Js", ParamSource.NONE, session -> {
+            engine.applyEffect(initial, "Js", ParamSource.NONE, session -> {
                 assertThrows(BPjsRuntimeException.class, () -> session.exec(
                         "DELETE FROM item WHERE id = 'a'; INSERT INTO item VALUES ('a', 'y');"
                                 + " INSERT INTO item VALUES ('b', 'y')", ParamSource.NONE));
-                session.exec("INSERT INTO item VALUES ('d', 'x')", ParamSource.NONE);
+                // 'a' is stored last now, which is not the canonical order
+                session.exec("DELETE FROM item WHERE id = 'a'; INSERT INTO item VALUES ('a', 'x'), ('d', 'x')",
+                        ParamSource.NONE);
             });
 
-            assertEquals(List.of("a", "b", "c", "d"), ids(engine, after));
+            assertEquals(List.of("a", "b", "c", "d"), storageOrder(engine));
             assertSame(initial, engine.applyEffect(initial, "Js", ParamSource.NONE, session ->
                     assertThrows(BPjsRuntimeException.class, () -> session.exec(
                             "DELETE FROM item; INSERT INTO nosuch VALUES (1)", ParamSource.NONE))));
+            assertEquals(List.of("a", "b", "c"), storageOrder(engine));
         }
     }
 
@@ -170,7 +174,7 @@ public class CatchableErrorsTest {
                     }));
 
             assertEquals("boom", error.getMessage());
-            assertEquals(List.of("a", "b", "c"), ids(engine, initial));
+            assertEquals(List.of("a", "b", "c"), storageOrder(engine));
         }
     }
 
@@ -213,7 +217,82 @@ public class CatchableErrorsTest {
         assertTrue(e.getMessage().contains("could not be undone"), e.getMessage());
     }
 
+    /** A read whose parameter getter changes the context, and then the read fails. */
+    @Test
+    void aFailedReadUndoesWhatItsParametersDid() {
+        String getter = "{get x() { db.exec('DELETE FROM item WHERE id = 1'); throw new Error('e') }}";
+        // fails after the getter, on the labels of the result
+        String deletes = "{get x() { db.exec('DELETE FROM item WHERE id = 1'); return 1 }}";
+        String[] reads = {
+                "db.query('SELECT * FROM item WHERE id = :x', " + getter + ")",
+                "ctx.runQuery('SELECT * FROM item WHERE id = :x', " + getter + ")",
+                "db.query('SELECT id AS a, name AS a FROM item WHERE id = :x', " + deletes + ")",
+                "ctx.runQuery('SELECT id AS a, name AS a FROM item WHERE id = :x', " + deletes + ")"};
+        for (String read : reads) {
+            String effect = String.join("\n",
+                    "ctx.effect('go', function (db) {",
+                    "  let caught = false",
+                    "  try { " + read + " } catch (e) { caught = true }",
+                    "  bp.ASSERT(caught, 'nothing was thrown')",
+                    "})");
+
+            assertEquals(List.of("go", "item 1"), run(program(DAL, effect, REPORT)), read);
+        }
+    }
+
+    @Test
+    void aCaughtFailedExecDoesNotChangeWhatVerificationExplores() {
+        String source = String.join("\n", DAL,
+                "ctx.effect('go', function (db) {",
+                "  %s",
+                "  db.exec('UPDATE item SET name = \\'z\\'')",
+                "})",
+                "ctx.effect('add', `INSERT INTO item VALUES (2, 'b')`)",
+                "bthread('bt', function () {",
+                "  sync({request: Event('go')})",
+                "  sync({request: Event('add')})",
+                "  sync({request: Event('go')})",
+                "})",
+                "bthread('other', function () {",
+                "  sync({waitFor: Event('add')})",
+                "  sync({request: Event('go')})",
+                "})");
+
+        VerificationResult with = verify(program(source.replace("%s",
+                "try { db.exec('DELETE FROM item; INSERT INTO nosuch VALUES (1)') } catch (e) { }")));
+        VerificationResult without = verify(program(source.replace("%s", "")));
+
+        assertFalse(with.isViolationFound());
+        assertTrue(without.getScannedStatesCount() > 2);
+        assertEquals(without.getScannedStatesCount(), with.getScannedStatesCount());
+        assertEquals(without.getScannedEdgesCount(), with.getScannedEdgesCount());
+    }
+
     // --- definitions
+
+    @Test
+    void aSchemaThatChangedNothingIsNotRebuilt() {
+        try (ContextEngine engine = new ContextEngine()) {
+            engine.schema("CREATE TABLE item(id INT PRIMARY KEY)");
+            engine.populate("item", List.of(java.util.Map.of("id", 1)));
+            for (String failing : new String[]{
+                    "CREATE TABLE item(id INT PRIMARY KEY)",
+                    "CREATE TABLE t(id NOSUCHTYPE PRIMARY KEY); CREATE TABLE u(id INT PRIMARY KEY)",
+                    "ALTER TABLE nosuch ADD x INT"}) {
+                assertThrows(BPjsRuntimeException.class, () -> engine.schema(failing), failing);
+            }
+            assertEquals(0, engine.rebuildCount());
+
+            assertThrows(BPjsRuntimeException.class,
+                    () -> engine.schema("CREATE TABLE t(id INT PRIMARY KEY); CREATE TABLE item(id INT)"));
+            assertEquals(1, engine.rebuildCount());
+            // a single statement can fail after H2 has done a part of it
+            assertThrows(BPjsRuntimeException.class,
+                    () -> engine.schema("ALTER TABLE item ADD x INT REFERENCES nosuch(id)"));
+            assertEquals(2, engine.rebuildCount());
+            engine.schema("ALTER TABLE item ADD x INT");
+        }
+    }
 
     /** Each is a definition that fails, then one of the same name that does not. */
     @Test

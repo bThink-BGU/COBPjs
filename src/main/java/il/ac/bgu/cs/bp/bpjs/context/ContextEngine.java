@@ -76,6 +76,9 @@ public final class ContextEngine implements AutoCloseable {
     interface EffectSession {
         Rows query(String sql, ParamSource params);
 
+        /** Makes a call of the effect; if it throws, what it changed is undone. */
+        <T> T atomically(Supplier<T> call);
+
         /** The results of a named query, which must tell its rows apart. */
         Rows named(String queryName);
 
@@ -115,6 +118,7 @@ public final class ContextEngine implements AutoCloseable {
     /** The images an id was handed out for, which are kept; an image's id is its position. */
     private final List<ContextImage> images = new ArrayList<>();
     private final Map<ContextImage, Long> ids = new HashMap<>();
+    private int rebuilds;
     /** Set when a failed definition could not be undone, so the context cannot start; null if all were. */
     private BPjsRuntimeException restoreFailure;
     /** Null until started. */
@@ -156,6 +160,7 @@ public final class ContextEngine implements AutoCloseable {
                     }
                 }
             }
+            String before = db.definitionScript();
             boolean done = false;
             try {
                 db.executeDdl(sql);
@@ -166,7 +171,8 @@ public final class ContextEngine implements AutoCloseable {
                 done = true;
             } finally {
                 // H2 commits schema statements at once, so a rollback would not undo them
-                if (!done) {
+                // No rebuild if the first statement failed and left nothing: H2 can do a part of a statement
+                if (!done && (db.ddlStatementsRun() > 0 || !db.definitionScript().equals(before))) {
                     rebuild();
                 }
             }
@@ -419,6 +425,16 @@ public final class ContextEngine implements AutoCloseable {
         return locked(canonicals::size);
     }
 
+    /** The database, for tests of what it holds. */
+    ContextDatabase database() {
+        return locked(() -> db);
+    }
+
+    /** The number of times the database was replaced to undo a schema definition, for tests. */
+    int rebuildCount() {
+        return locked(() -> rebuilds);
+    }
+
     UUID identity() {
         return identity;
     }
@@ -575,6 +591,7 @@ public final class ContextEngine implements AutoCloseable {
             }
             ContextDatabase failed = db;
             db = fresh;
+            rebuilds++;
             done = true;
             failed.close();
         } catch (RuntimeException e) {
@@ -592,6 +609,7 @@ public final class ContextEngine implements AutoCloseable {
                     + " failed and the database could not be restored: " + e.getMessage(), e);
         }
     }
+
     private static void require(Object argument, String call, String name) {
         if (argument == null) {
             throw new BPjsRuntimeException(call + ": argument '" + name + "' is null");
@@ -698,6 +716,7 @@ public final class ContextEngine implements AutoCloseable {
         }
         return values::get;
     }
+
     private void runEffect(String sql, ParamSource eventData, EffectBody jsBody) {
         // for SQL effects too: reading their parameters can run JS code of the event data
         effectRunning = true;
@@ -727,7 +746,7 @@ public final class ContextEngine implements AutoCloseable {
     private final class Session implements EffectSession {
         private boolean valid = true;
         /**
-         * An Error, or a failure to undo a failed exec. It fails the effect even if the effect's body caught it;
+         * An Error, or a failure to undo a failed call. It fails the effect even if the effect's body caught it;
          * the errors of other calls leave no trace, so a body may catch them and go on.
          */
         private Throwable fatal;
@@ -758,17 +777,21 @@ public final class ContextEngine implements AutoCloseable {
             return call(() -> {
                 require(sql, "db.exec", "sql");
                 require(params, "db.exec", "params");
-                return atomically(() -> wrapped("db.exec",
+                return undoneIfThrown(() -> wrapped("db.exec",
                         () -> execute(db, changeStatements(sql), params)));
             });
         }
 
-        /** Runs an action that changes the database; if it throws, its changes are undone. */
-        private int atomically(Supplier<Integer> action) {
+        @Override
+        public <T> T atomically(Supplier<T> action) {
+            return call(() -> undoneIfThrown(action));
+        }
+
+        private <T> T undoneIfThrown(Supplier<T> action) {
             Savepoint before = db.savepoint();
             boolean done = false;
             try {
-                int result = action.get();
+                T result = action.get();
                 done = true;
                 return result;
             } finally {
@@ -782,7 +805,7 @@ public final class ContextEngine implements AutoCloseable {
             try {
                 db.rollbackTo(savepoint);
             } catch (RuntimeException e) {
-                fatal = new BPjsRuntimeException("db.exec failed and its changes could not be undone: "
+                fatal = new BPjsRuntimeException("A call of the effect failed and its changes could not be undone: "
                         + e.getMessage(), e);
             }
         }
@@ -810,6 +833,7 @@ public final class ContextEngine implements AutoCloseable {
             }
         }
     }
+
     /** The image the database holds after a committed effect on before. */
     private ContextImage readChanges(ContextImage before) {
         List<TableImage> replaced = new ArrayList<>();

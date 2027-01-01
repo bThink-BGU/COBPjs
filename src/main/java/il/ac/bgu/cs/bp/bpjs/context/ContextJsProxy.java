@@ -95,9 +95,10 @@ public final class ContextJsProxy {
         boolean named = engine.isQuery(nameOrSql) || SqlText.isIdentifier(nameOrSql);
         ContextEngine.EffectSession session = ContextAccess.currentEffectSession();
         if (session != null) {
-            return jsRows(named
+            // the parameters are read by code of the program, which can change the context
+            return session.atomically(() -> jsRows(named
                     ? session.named(nameOrSql)
-                    : session.query(nameOrSql, params(jsParamsOrNull)));
+                    : session.query(nameOrSql, params(jsParamsOrNull))));
         }
         ContextImage image = engine.adopt(ContextAccess.currentImage());
         if (named) {
