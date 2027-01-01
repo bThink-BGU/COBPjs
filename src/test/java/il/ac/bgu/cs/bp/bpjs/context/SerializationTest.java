@@ -202,12 +202,14 @@ class SerializationTest {
     private static final String PENDING = String.join("\n",
             "ctx.bthread('watch', 'Occupied', function (room) {",
             "  sync({waitFor: named('go')})",
+            "  bp.ASSERT(bp.store.get('count') == 1, 'copy: count ' + bp.store.get('count'))",
             "  sync({request: Event('copy ' + room.id + ' count=' + bp.store.get('count'))})",
             "})",
             "bthread('w', function () {",
             "  sync({request: Event('enter', {room: 'r2'})})",
             "  bp.store.put('count', 1)",
             "  sync({request: Event('go')})",
+            "  bp.ASSERT(bp.store.get('count') == 1, 'w: count ' + bp.store.get('count'))",
             "  sync({request: Event('count=' + bp.store.get('count') + ' n=' + ctx.runQuery('Occupied').length)})",
             "})");
 

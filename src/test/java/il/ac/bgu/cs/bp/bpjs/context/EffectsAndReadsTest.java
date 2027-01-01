@@ -246,8 +246,9 @@ class EffectsAndReadsTest {
                 "  sync({request: Event('later ' + seen())})",
                 "})",
                 bthread("w",
+                        "bp.store.put('count', 0)",
                         "for (var i = 1; i <= 3; i++) {",
-                        "  bp.store.put('count', i)",
+                        "  bp.store.put('count', bp.store.get('count') + 1)",
                         "  sync({request: Event('step', {room: i == 2 ? 'r2' : 'none'})})",
                         "  if (i == 2) sync({waitFor: named('copy count=2 n=2')})",
                         "}",
@@ -523,34 +524,25 @@ class EffectsAndReadsTest {
     }
 
     /**
-     * Two verifications of a program with DAL find the refusal of a write of the reserved key, on the way out of
-     * the state the trace leads to. The initial state is counted once it is reached, and the step that fails
-     * leads to no state and is no edge: 1 state and no edge after a trace of one event, and nothing at all if
-     * the write is there before the first event. The context of the states of the trace is the initial one,
-     * unless an effect of the trace changed it.
+     * Two verifications of a program with DAL find the refusal of a write of the reserved key, in the step that
+     * the last event of the trace starts, or in the first step if the trace is empty. The step that fails leads
+     * to no state and is no edge. So a trace of one event gives 1 state, the initial one, and no edge, and an
+     * empty trace gives neither. The context is not looked at: the refused write leads to no state that could
+     * be read, and no event is selected after it, so there is no effect to miss.
      */
-    private static void assertVerificationRefuses(List<String> trace, List<Object> occupiedAtTheEnd,
-            String... behaviour) {
+    private static void assertVerificationRefuses(List<String> trace, String... behaviour) {
         for (int i = 0; i < 2; i++) {
-            BProgram bprog = program(DAL, String.join("\n", behaviour));
-
-            VerificationResult result = verify(bprog);
+            VerificationResult result = verify(program(DAL, String.join("\n", behaviour)));
 
             assertTrue(result.isViolationFound(), "a violation was expected");
             Violation violation = result.getViolation().orElseThrow();
             assertTrue(violation.describe().contains(RESERVED), violation::describe);
-            List<ExecutionTrace.Entry> nodes = violation.getCounterExampleTrace().getNodes();
-            assertEquals(trace, nodes.stream()
+            assertEquals(trace, violation.getCounterExampleTrace().getNodes().stream()
                     .flatMap(node -> node.getEvent().stream())
                     .map(BEvent::getName)
                     .collect(Collectors.toList()));
             assertEquals(trace.size(), result.getScannedStatesCount(), "states");
             assertEquals(0, result.getScannedEdgesCount(), "edges");
-            if (!trace.isEmpty()) {
-                // the last state of the trace: the one after it was never made
-                BProgramSyncSnapshot last = nodes.get(trace.size() - 1).getState();
-                assertEquals(occupiedAtTheEnd, occupied(bprog, last));
-            }
         }
     }
 
@@ -582,7 +574,45 @@ class EffectsAndReadsTest {
         // the run reports it once enter is selected, before the effect of enter
         assertRunRefuses(List.of("a", "enter"), List.of(), writer);
         // verification reports it already when it reaches the state after a, in which enter is not yet selected
-        assertVerificationRefuses(List.of("a"), List.of(), writer);
+        assertVerificationRefuses(List.of("a"), writer);
+    }
+
+    @Test
+    void aWriteOfTheReservedKeyBeforeTheFirstEventIsRefused() {
+        String writer = bthread("w",
+                "bp.store.put('COBP.context', 1)",
+                ENTER_R1);
+
+        assertRunRefuses(List.of("enter"), List.of(), writer);
+        assertVerificationRefuses(List.of(), writer);
+    }
+
+    /** A read needs the context that the write replaced, so it fails before any event could apply the write. */
+    @Test
+    void aReadOfTheContextAfterAWriteOfTheReservedKeyFailsAtOnce() {
+        String write = "bp.store.put('COBP.context', 1)";
+        String query = "ctx.runQuery('Occupied')";
+        // in the first step, before any event
+        assertFailsAtOnce(List.of(), bthread("w", write, query, ENTER_R1));
+        // in a last step, which no event follows
+        assertFailsAtOnce(List.of("enter"), bthread("w", ENTER_R1, write, query));
+        // a live copy that reads its seed, or asks about it
+        for (String read : List.of("room.occupied", "ctx.isActive(room)")) {
+            assertFailsAtOnce(List.of("enter"),
+                    "ctx.bthread('copy', 'Occupied', function (room) {\n" + write + "\n" + read + "\n})",
+                    bthread("w", ENTER_R1));
+        }
+    }
+
+    /** The run and two verifications report the refusal in the step that the last event of the trace starts. */
+    private static void assertFailsAtOnce(List<String> trace, String... behaviour) {
+        List<BEvent> events = new ArrayList<>();
+
+        Exception error = TestSupport.runToError(program(DAL, String.join("\n", behaviour)), events);
+
+        assertTrue(error.getMessage().contains(RESERVED), error::getMessage);
+        assertEquals(trace, names(events));
+        assertVerificationRefuses(trace, behaviour);
     }
 
     @Test
@@ -596,7 +626,7 @@ class EffectsAndReadsTest {
                 bthread("w", ENTER_R1)};
 
         assertRunRefuses(List.of("enter", "enter"), List.of("r1"), behaviour);
-        assertVerificationRefuses(List.of("enter"), List.of(), behaviour);
+        assertVerificationRefuses(List.of("enter"), behaviour);
     }
 
     @Test
@@ -608,7 +638,7 @@ class EffectsAndReadsTest {
                 ENTER_R1);
 
         assertRunRefuses(List.of("a", "enter"), List.of(), writer);
-        assertVerificationRefuses(List.of("a"), List.of(), writer);
+        assertVerificationRefuses(List.of("a"), writer);
     }
 
     @Test
@@ -621,7 +651,7 @@ class EffectsAndReadsTest {
                 ENTER_R1);
 
         assertRunRefuses(List.of("a", "enter"), List.of(), writer);
-        assertVerificationRefuses(List.of("a"), List.of(), writer);
+        assertVerificationRefuses(List.of("a"), writer);
     }
 
     /**
@@ -645,7 +675,7 @@ class EffectsAndReadsTest {
                 assertTrue(((StorageConsolidationResult.Success) end.getStoreChanges()).getUpdates()
                         .containsKey(ContextBProgram.STORE_KEY), "the change is pending");
                 assertEquals(List.of("enter"), run(program(DAL, writer)), write);
-                assertVerificationRefuses(List.of("enter"), List.of(), writer);
+                assertVerificationRefuses(List.of("enter"), writer);
             }
         }
     }
