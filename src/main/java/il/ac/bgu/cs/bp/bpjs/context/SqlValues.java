@@ -4,6 +4,7 @@ import org.mozilla.javascript.Undefined;
 import org.mozilla.javascript.Wrapper;
 
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.util.Comparator;
 
 /**
@@ -79,6 +80,10 @@ final class SqlValues {
         }
         if (jsValue instanceof Long || jsValue instanceof Integer) {
             return ((Number) jsValue).longValue();
+        }
+        // a JS BigInt, which a double could not hold exactly
+        if (jsValue instanceof BigInteger) {
+            return new BigDecimal((BigInteger) jsValue);
         }
         if (jsValue instanceof Number) {
             double value = ((Number) jsValue).doubleValue();

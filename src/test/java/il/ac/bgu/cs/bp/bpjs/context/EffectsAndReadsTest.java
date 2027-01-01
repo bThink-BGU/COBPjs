@@ -1257,6 +1257,22 @@ class EffectsAndReadsTest {
                         "sync({request: Event('n=' + ctx.runQuery('Pieces').length)})"))));
     }
 
+    /** A double has only 53 bits, so the value would be another one if it went through a double. */
+    @Test
+    void aBigIntParameterKeepsEveryDigit() {
+        assertEquals(List.of("set", "ok"), run(program(
+                "ctx.schema(`CREATE TABLE big(id INT PRIMARY KEY, n NUMERIC(30))`)",
+                "ctx.populate('big', [{id: 1, n: 12345678901234567891n}])",
+                "ctx.exec(`INSERT INTO big VALUES (2, :n)`, {n: 12345678901234567892n})",
+                "ctx.effect('set', `INSERT INTO big VALUES (3, :n)`)",
+                bthread("bt",
+                        "sync({request: Event('set', {n: 12345678901234567893n})})",
+                        "const rows = ctx.runQuery(`SELECT CAST(n AS VARCHAR) AS n FROM big ORDER BY id`)",
+                        "const all = rows[0].n + ' ' + rows[1].n + ' ' + rows[2].n",
+                        "sync({request: Event(all == '12345678901234567891 12345678901234567892 12345678901234567893'"
+                                + " ? 'ok' : all)})"))));
+    }
+
     @Test
     void installingTwiceIsRejected() {
         BProgram bprog = program(DAL);
