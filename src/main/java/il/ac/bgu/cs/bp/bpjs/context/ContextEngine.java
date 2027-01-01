@@ -158,8 +158,10 @@ public final class ContextEngine implements AutoCloseable {
         define("populate('" + table + "')", () -> {
             require(table, "populate", "table");
             require(rows, "populate", "rows");
-            rows.forEach(row -> require(row, "populate", "row"));
-            db.insertRows(table, rows);
+            // a row may be converted as it is read, so each is read once
+            List<Map<String, Object>> read = new ArrayList<>(rows);
+            read.forEach(row -> require(row, "populate", "row"));
+            db.insertRows(table, read);
         });
     }
 
