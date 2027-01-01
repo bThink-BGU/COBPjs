@@ -639,6 +639,34 @@ class EffectsAndReadsTest {
         assertVerificationRefuses(trace, behaviour);
     }
 
+    /** A b-thread that waits for the entering of r1, writes the key, and ends. */
+    private static String writesAfterEnterAndEnds(String write) {
+        return bthread("w", "sync({waitFor: Event('enter', {room: 'r1'})})", write);
+    }
+
+    @Test
+    void aWriteOfTheReservedKeyByABThreadThatThenEndsIsRefused() {
+        for (String write : List.of("bp.store.put('COBP.context', 1)", "bp.store.remove('COBP.context')")) {
+            String[] behaviour = {
+                    writesAfterEnterAndEnds(write),
+                    bthread("other", ENTER_R1, "sync({request: Event('x')})")};
+
+            assertRunRefuses(List.of("enter", "x"), List.of("r1"), behaviour);
+            assertVerificationRefuses(List.of("enter"), behaviour);
+        }
+    }
+
+    @Test
+    void aStoreWriteByABThreadThatThenEndsIsApplied() {
+        // one event can be selected in each state and no state repeats: 4 states, 3 edges
+        assertRunsAndVerifies(List.of("enter", "x", "own=1"), 4, 3,
+                writesAfterEnterAndEnds("bp.store.put('own', 1)"),
+                bthread("other",
+                        ENTER_R1,
+                        "sync({request: Event('x')})",
+                        "sync({request: Event('own=' + bp.store.get('own'))})"));
+    }
+
     @Test
     void aLiveCopyMayNotWriteTheReservedKey() {
         String[] behaviour = {
