@@ -30,7 +30,11 @@ final class SqlValues {
     private SqlValues() {
     }
 
-    /** @throws IllegalArgumentException if the value's type is not supported. */
+    /**
+     * The canonical form of a value read through JDBC.
+     *
+     * @throws IllegalArgumentException if the value's type is not supported.
+     */
     static Object canonical(Object jdbcValue) {
         if (jdbcValue == null || jdbcValue instanceof Boolean || jdbcValue instanceof String
                 || jdbcValue instanceof Long || jdbcValue instanceof Double) {
@@ -63,7 +67,11 @@ final class SqlValues {
         return canonical;
     }
 
-    /** A Rhino value as a JDBC parameter. */
+    /**
+     * A Rhino value as a JDBC parameter.
+     *
+     * @throws IllegalArgumentException if it is undefined or of a type that SQL cannot take.
+     */
     static Object fromJs(Object jsValue) {
         // Rhino wraps a Java value that JS code was given, such as an event's name
         if (jsValue instanceof Wrapper) {

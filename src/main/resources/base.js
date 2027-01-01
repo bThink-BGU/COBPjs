@@ -1,5 +1,7 @@
 /* global bp */ // <-- Turn off warnings
 
+/** Short forms of the bp calls, and b-threads whose sync adds a per-b-thread stack of statement parts. */
+
 /**
  * Tests if `o` is a javascript Set
  * @param o
@@ -15,7 +17,8 @@ function isJSSet(o) {
 }
 
 /**
- * Adds a new b-thread, with initialized data field, to the b-program.
+ * Registers a b-thread whose bp.thread.data has request, waitFor, block and interrupt arrays, which sync adds
+ * to its statements.
  * @param {string} name of new b-thread
  * @param {object} data the initial data for the b-thread. Optional.
  * @param {function} fn entry point of new b-thread
@@ -49,10 +52,10 @@ function bthread(name, data, fn) {
 }
 
 /**
- * Appends EventSet(s) to a sync statement
- * @param {SyncStatement} stmt the statement to be added
- * @param {string} field the name of the stmt field (waitFor, request, block, or interrupt
- * @param {EventSet} value the EventSet(s) to add
+ * Appends the b-thread's event sets of one field to a sync statement.
+ * @param {SyncStatement} stmt the statement to add to
+ * @param {string} field the field: waitFor, block or interrupt
+ * @param value not used; the event sets are read from bp.thread.data[field]
  * @private
  */
 function __appendToStmtPart__(stmt, field, value) {
@@ -71,7 +74,7 @@ function __appendToStmtPart__(stmt, field, value) {
 }
 
 /**
- * Basic sync function. This function is decorated by the context library.
+ * The default bp.thread.data.syncDecorator of sync: a BPjs sync with the b-thread's stack added.
  *
  * @param {SyncStatement} stmt the statement to be added
  * @param {Object} [syncData] optional sync data
@@ -84,6 +87,7 @@ let __sync__ = function (stmt, syncData, isHot) {
     return syncData ? bp.hot(isHot).sync(stmt, syncData) : bp.hot(isHot).sync(stmt);
 };
 
+/** A copy of the statement, which may be missing, with the b-thread's stack added. */
 const __prepareStatement__ = function(statement) {
     let stmt = {};
     if (typeof statement !== 'undefined' && statement !== null) {
@@ -115,7 +119,8 @@ const __prepareStatement__ = function(statement) {
  * Enters a synchronization point. Honors the RWBI stack.
  *
  * Can also be used as `sync()`. This causes the b-thread to sync using only
- * its RWBI stack.
+ * its RWBI stack. It fails in a b-thread registered with bp.registerBThread,
+ * which has no syncDecorator.
  *
  * @param {SyncStatement} stmt the statement to be added
  * @param {Object} [syncData] optional sync data
@@ -141,11 +146,9 @@ function isInBThread() {
 }
 
 /**
- * If expectInBThread is true - check if the function was called by a b-thread and throw an Error if not.
- * If expectInBThread is false - check if the function was called from the global scope and throw an Error if not.
- * The exception message will include the caller function name
+ * Throws an Error that names the caller if it was not called from where it is expected to be.
  * @param caller The caller function name
- * @param expectInBThread Expect the code to be called by a b-thread
+ * @param expectInBThread true for a b-thread, false for the global scope
  */
 function testInBThread(caller, expectInBThread) {
     if (expectInBThread && !isInBThread())
@@ -159,7 +162,6 @@ function testInBThread(caller, expectInBThread) {
  * @param {String} name
  * @param {function} callback
  * @returns {bp.EventSet}
- * @constructor
  */
 function EventSet(name, callback) {
     return bp.EventSet(name, callback)

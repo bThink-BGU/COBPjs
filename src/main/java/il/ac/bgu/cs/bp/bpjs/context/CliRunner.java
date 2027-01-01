@@ -50,11 +50,8 @@ import org.mozilla.javascript.RhinoException;
 import org.mozilla.javascript.Scriptable;
 
 /**
- * This is a console application for running BPjs files. Source files are passed
- * as arguments at the command line. Program events and log are printed to
- * {@link java.lang.System#out}.
- *
- * @author michael
+ * A console application that runs or verifies a COBPjs program. The source files are given as command line
+ * arguments; events and logs are printed to {@link java.lang.System#out}.
  */
 public class CliRunner {
 
@@ -236,9 +233,6 @@ public class CliRunner {
         }
     }
 
-    /**
-     * @return {@code true} iff the passed switch is present in args.
-     */
     private static boolean switchPresent(Option aSwitch, String[] args) {
         return Arrays.stream(args).anyMatch(s -> s.trim().equals(aSwitch.flag));
     }

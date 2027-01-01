@@ -3,7 +3,10 @@ package il.ac.bgu.cs.bp.bpjs.context;
 import java.util.Collections;
 import java.util.List;
 
-/** The result of a select: column labels as written in the SQL, and rows of canonical values. */
+/**
+ * The result of a select: rows of canonical values, and column labels, which are the {@code AS} alias or else
+ * the name the column was declared with.
+ */
 final class Rows {
 
     private final List<String> columns;

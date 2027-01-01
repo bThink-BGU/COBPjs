@@ -1,6 +1,11 @@
 /* global ctx_proxy */ // <-- Turn off warnings
 
 /**
+ * The ctx API of a contextual b-program, and the functions through which the Java side runs function effects and
+ * live copies.
+ */
+
+/**
  * Calls the JS function that is the effect of an event.
  * @param {string} eventName
  * @param db database access of the running effect
@@ -68,7 +73,7 @@ const ctx = (function () {
 
     /**
      * Makes a call of db or a read of ctx. In a function effect, one that throws leaves the context as it was,
-     * also if it was code of the program that ran while an argument was read that changed it.
+     * undoing also what program code changed while the arguments were read.
      */
     function atomically(call) {
         if (!ctx_proxy.isInFunctionEffect()) {
