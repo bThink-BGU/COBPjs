@@ -1,30 +1,32 @@
 # Benchmarks: the SQL context against the old implementation
 
-These measurements were taken on 2026-12-31 and 2027-01-01. Their "New" side is the SQL context as it was then, which applied effects through a hook in BPjs. The current implementation applies them in a step of BPjs's storage strategy, and has not been measured again.
+The "New" side was measured again on 2027-01-01, on the current implementation, which applies effects in the event
+step of BPjs's storage strategy. The "Old" side's figures are the earlier ones, unchanged.
 
 "Old" is `deprecated-master` (`86f82df`): context entities in the BPjs store, queries as JS predicates. "New" is the
-SQL context at `cd01109`, with the benchmark added on top (no change under `src/main`).
+SQL context at `15caa9b` (the benchmark is part of the tree).
 
 ## Summary
 
 **Clearly better on the new side**
 
-- Executing events: `ring-100;run` takes 694 ms against 1901 ms (about 2.7 times faster). `ring-1000;run` takes
-  35.4 s against 122.7 s (about 3.5 times), comparing one cold run on each side. With 10 rooms the difference is
+- Executing events: `ring-100;run` takes 829 ms against 1901 ms (about 2.3 times faster). `ring-1000;run` takes
+  32.3 s against 122.7 s (about 3.8 times), comparing one cold run on each side. With 10 rooms the difference is
   within the spread of the runs.
 - Verifying programs with effects completes: every ring reaches the expected 10, 100 and 1000 states, and HotCold
-  takes 378 ms. The old verifier stops the rings at 3 states and did not finish HotCold in 10 minutes.
+  takes 354 ms. The old verifier stops the rings at 3 states and did not finish HotCold in 10 minutes.
 
 **Where the new side is not faster**
 
-- **On TicTacToe verification the new side is slower**: 18.7 ms per transition against 14.3 ms. Its lower total
-  (59.2 s against 74.5 s) comes from exploring fewer nodes, not from faster steps. With two temporary changes to
+- **On TicTacToe verification the new side is slower**: 19.4 ms per transition against 14.3 ms. Its lower total
+  (61.4 s against 74.5 s) comes from exploring fewer nodes, not from faster steps. With two temporary changes to
   the old code, both sides reach the same number of states and edges, and **the new side is slower in total**:
-  59.2 s against 51.1 s.
+  61.4 s against 51.1 s.
 - This is one program, and it defines no effect.
-- The two sides run different BPjs versions (0.13.0 and 0.15.0-cobp-hook) and Rhino versions (1.8.0 and 1.9.1).
-- The new side's own BPjs build is part of its time: on this case it took 11.0 s and 6.8 s longer than the 0.15.0
-  release with the hook, in two pairs of cold runs. How much of the gap to the old side the build explains was not measured.
+- The two sides run different BPjs versions (0.13.0 and 0.15.0-cobp-step) and Rhino versions (1.8.0 and 1.9.1).
+- The new side's BPjs build was part of its time when measured on the earlier hook build: on this case that build
+  took 11.0 s and 6.8 s longer than the 0.15.0 release with the hook, in two pairs of cold runs. How much of the gap
+  to the old side the build explains was not measured.
 
 **Not comparable**
 
@@ -48,7 +50,9 @@ SQL context at `cd01109`, with the benchmark added on top (no change under `src/
 | | BPjs | Rhino | H2 |
 |-|------|-------|----|
 | Old | 0.13.0 | 1.8.0 | none |
-| New | 0.15.0-cobp-hook | 1.9.1 | 2.2.224 |
+| New | 0.15.0-cobp-step | 1.9.1 | 2.2.224 |
+
+The new side's BPjs was built from BPjs commit `4dab886`.
 
 The two sides therefore differ in more than the context layer. Both BPjs versions copy a snapshot by serialization
 on every transition of a verification. BPjs 0.13.0 lacks the packed form (`SavedStates`) in which the BPjs of the new
@@ -97,18 +101,18 @@ reached.
 
 | Case | Mode | Old median | Old runs | New median | New runs |
 |------|------|-----------:|----------|-----------:|----------|
-| ttt-verify | verify | 74509 | 76457, 74509, 73049 | 59207 | 59557, 58990, 59207 |
-| hotcold-verify | verify | not comparable (did not finish in 10 min) | | 378 | 424, 378, 318 |
-| ring-10 | verify | not comparable (3 states) | 44, 34, 30 | 89 | 116, 89, 81 |
-| ring-10 | run | 142 | 183, 142, 114 | 117 | 155, 117, 95 |
-| ring-100 | verify | not comparable (3 states) | 92, 67, 51 | 898 | 899, 898, 756 |
-| ring-100 | run | 1901 | 1901, 1977, 1566 | 694 | 965, 694, 566 |
-| ring-1000 | verify | not comparable (3 states) | 279, 236, 239 | 65582 | 66865, 65582, 65483 |
-| ring-1000 | run | 122700 (one run) | | 30154 | 30765, 29817, 30154 |
+| ttt-verify | verify | 74509 | 76457, 74509, 73049 | 61380 | 62269, 61380, 61029 |
+| hotcold-verify | verify | not comparable (did not finish in 10 min) | | 354 | 426, 354, 320 |
+| ring-10 | verify | not comparable (3 states) | 44, 34, 30 | 94 | 124, 94, 84 |
+| ring-10 | run | 142 | 183, 142, 114 | 140 | 170, 140, 113 |
+| ring-100 | verify | not comparable (3 states) | 92, 67, 51 | 1034 | 1132, 1034, 893 |
+| ring-100 | run | 1901 | 1901, 1977, 1566 | 829 | 860, 829, 722 |
+| ring-1000 | verify | not comparable (3 states) | 279, 236, 239 | 67064 | 67064, 67287, 65475 |
+| ring-1000 | run | 122700 (one run) | | 28943 | 28910, 29692, 28943 |
 
 The old `ring-1000;run` is a single run in a cold JVM, because it took more than 2 minutes. The warm-up run of
-the new side, which is the comparable figure, took 35404 ms: about 3.5 times less. In `ring-100;run` the new median is
-about 2.7 times less than the old one.
+the new side, which is the comparable figure, took 32328 ms: about 3.8 times less. In `ring-100;run` the new median is
+about 2.3 times less than the old one.
 
 States and edges:
 
@@ -122,12 +126,33 @@ States and edges:
 
 Runs of under a second vary by tens of percent between repetitions; read those rows as orders of magnitude.
 
-Per transition (median time divided by edges), `ttt-verify` takes 18.7 ms on the new side (59207 / 3165) and
+Per transition (median time divided by edges), `ttt-verify` takes 19.4 ms on the new side (61380 / 3165) and
 14.3 ms on the old side (74509 / 5217).
 
-On the new side `ring-100;verify` takes 898 ms for 100 states and `ring-1000;verify` 65582 ms for 1000, about 9 ms
-and 66 ms per state. The number of b-threads grows tenfold too. The profile below shows where the time goes at
+On the new side `ring-100;verify` takes 1034 ms for 100 states and `ring-1000;verify` 67064 ms for 1000, about 10 ms
+and 67 ms per state. The number of b-threads grows tenfold too. The profile below shows where the time goes at
 N = 1000; N = 100 was not profiled, so why the cost per state grows was not measured.
+
+### Against the hook build
+
+The new side's medians now, and those measured earlier on the hook build, in milliseconds:
+
+| Case | Mode | Now | Hook build |
+|------|------|----:|-----------:|
+| ttt-verify | verify | 61380 | 59207 |
+| hotcold-verify | verify | 354 | 378 |
+| ring-10 | verify | 94 | 89 |
+| ring-10 | run | 140 | 117 |
+| ring-100 | verify | 1034 | 898 |
+| ring-100 | run | 829 | 694 |
+| ring-1000 | verify | 67064 | 65582 |
+| ring-1000 | run | 28943 | 30154 |
+
+The two sets were measured at different times on a desktop machine that was not reserved, with BPjs builds that
+differ by many commits besides the hook and the step, so small differences cannot be attributed to the change. Among
+the rows that take a second or more in both sets, the largest difference is in `ring-1000;run`, 4.0% less now than on
+the hook build. The rows around or under a second vary by tens of percent between repetitions (`ring-100;verify` is
+15% more now).
 
 ### TicTacToe verdicts
 
@@ -195,11 +220,11 @@ runs after a warm-up):
 
 | Case | Old with both changes: states / edges, median ms (runs) | New: states / edges, median ms |
 |------|---------------------------------------------------------|--------------------------------|
-| ttt-verify | 3094 / 3165, 51082 (47405, 51082, 53169) | 3094 / 3165, 59207 |
-| hotcold-verify | 115 / 348, 1385 (1495, 1385, 1221) | 34 / 103, 378 |
+| ttt-verify | 3094 / 3165, 51082 (47405, 51082, 53169) | 3094 / 3165, 61380 |
+| hotcold-verify | 115 / 348, 1385 (1495, 1385, 1221) | 34 / 103, 354 |
 
 - On TicTacToe both sides reach the same number of states and edges (only the counts were compared), and the new
-  side is slower: 18.7 ms per transition against 16.1 ms.
+  side is slower: 19.4 ms per transition against 16.1 ms.
 - HotCold now finishes. The state counts of the two sides differ, which was not investigated, so its times are
   not like-for-like. Which of the two changes lets it finish was not tried.
 
@@ -210,7 +235,7 @@ The unchanged old `hotcold-verify` did not finish in 10 minutes (12526 states by
 ### ttt-verify
 
 One run without warm-up was recorded with JDK Flight Recorder (`settings=profile`, a Java sample every 10 ms,
-stack depth 2048). It took 63.2 s. There are **5228 execution samples**, none with a truncated stack. Each
+stack depth 2048). It took 63.5 s. There are **5146 execution samples**, none with a truncated stack. Each
 sample counts once, for the first category of this list that has a frame anywhere in its stack, by the prefix of
 the frame's class name. Frames under `il.ac.bgu.cs.bp.bpjs.context.benchmark.` are ignored.
 
@@ -224,35 +249,37 @@ the frame's class name. Frames under `il.ac.bgu.cs.bp.bpjs.context.benchmark.` a
 
 | Category | Samples | Share |
 |----------|--------:|------:|
-| H2 / JDBC (`org.h2`) | 6 | 0.1% |
-| COBPjs engine outside H2 | 21 | 0.4% |
-| BPjs serialization and state copying (`bprogramio`, Java serialization) | 4239 | 81.1% |
-| Rhino (running b-thread code) | 276 | 5.3% |
-| Other BPjs | 682 | 13.0% |
-| Everything else | 4 | 0.1% |
+| H2 / JDBC (`org.h2`) | 4 | 0.1% |
+| COBPjs engine outside H2 | 18 | 0.3% |
+| BPjs serialization and state copying (`bprogramio`, Java serialization) | 4137 | 80.4% |
+| Rhino (running b-thread code) | 357 | 6.9% |
+| Other BPjs | 628 | 12.2% |
+| Everything else | 2 | 0.0% |
 
-The 4239 serialization samples, by the BPjs method outside `bprogramio` that led to them:
+The 4137 serialization samples, by the BPjs method outside `bprogramio` that led to them:
 
 | Caller | Samples |
 |--------|--------:|
-| `SavedStates$State.rebuild` | 1777 |
-| `SavedStates.of` | 1429 |
-| `SavedStates$State.pack` | 652 |
-| `ScriptableUtils.jsScriptableObjectHashCode` (and its lambda) | 203 |
-| `SavedStates$State.getBytes` | 130 |
-| Others | 48 |
+| `SavedStates$State.rebuild` | 1699 |
+| `SavedStates.of` | 1416 |
+| `SavedStates$State.pack` | 612 |
+| `ScriptableUtils.jsScriptableObjectHashCode` (and its lambda) | 200 |
+| `SavedStates$State.getBytes` | 140 |
+| Others | 70 |
 
 Notes:
 
 - Samples are taken of threads running Java code. Time in native code and garbage collection is not in the
-  shares; there were 43 collections, with 153 ms of pauses in total.
-- 5154 of the samples are on the thread that runs the verifier, and 74 on the b-thread pool.
+  shares; there were 43 collections, with 154 ms of pauses in total.
+- 5093 of the samples are on the thread that runs the verifier, and 53 on the b-thread pool.
+- The samples are counted on their whole stacks, read with `jdk.jfr.consumer.RecordingFile`; `jfr print` shows only
+  the top 5 frames of a stack.
 
 Counts of the context layer's work, from a second run that timed those methods (`jdk.MethodTiming`):
 
 | What | Count |
 |------|------:|
-| Events selected (calls of `ContextHook.afterEventSelected`) | 3165 |
+| Events selected (calls of `ContextStorageStrategy.eventSelected`) | 3165 |
 | Effects applied (`ContextEngine.applyEffect`) | 0 |
 | Database reloads from an image (`ContextDatabase.load`) | 0 |
 | Tables read into an image (`ContextDatabase.readTable`) | 4 |
@@ -264,26 +291,27 @@ says nothing about the cost of effects.
 
 ### ring-1000;verify
 
-One run without warm-up, recorded and counted in the same way. It took 69.7 s. There are **5835 samples**, none
+One run without warm-up, recorded and counted in the same way. It took 70.1 s. There are **5820 samples**, none
 with a truncated stack:
 
 | Category | Samples | Share |
 |----------|--------:|------:|
-| H2 / JDBC | 55 | 0.9% |
-| COBPjs engine outside H2 | 69 | 1.2% |
-| BPjs serialization and state copying | 4857 | 83.2% |
-| Rhino | 323 | 5.5% |
-| Other BPjs | 529 | 9.1% |
-| Everything else | 2 | 0.0% |
+| H2 / JDBC | 83 | 1.4% |
+| COBPjs engine outside H2 | 54 | 0.9% |
+| BPjs serialization and state copying | 4794 | 82.4% |
+| Rhino | 369 | 6.3% |
+| Other BPjs | 520 | 8.9% |
+| Everything else | 0 | 0.0% |
 
-Of the serialization samples, 2145 were led to by `SavedStates$State.rebuild`, 2072 by `SavedStates.of`, 351 by
-`SavedStates$State.pack`, and 289 by other methods. There were 48 garbage collections, with 272 ms of pauses.
+Of the serialization samples, 2088 were led to by `SavedStates$State.rebuild`, 2056 by `SavedStates.of`, 360 by
+`SavedStates$State.pack`, and 290 by other methods. There were 46 garbage collections, with 282 ms of pauses.
 
 ## Is the cost per transition from the BPjs build?
 
-The new side's `ttt-verify` was also run with another BPjs jar in place of the one the new side uses:
+This comparison was made on the hook build and was not repeated: there is no release-based BPjs that has the event
+step. The new side's `ttt-verify` was also run with another BPjs jar in place of the one the new side used then:
 
-- A, the one the new side uses: BPjs branch `cobp-sync-snapshot-hook` at `ad5e1ee`, which is three hook commits
+- A, the one the new side used then: BPjs branch `cobp-sync-snapshot-hook` at `ad5e1ee`, which is three hook commits
   (`97ff0a4`, `bf65452`, `ad5e1ee`) on top of `3e1fa48`.
 - B: the tag `0.15.0` (`f4352b6`) with the first two hook commits, `97ff0a4` and `bf65452`, applied on top.
 
@@ -316,7 +344,7 @@ JVM, add `"-Dexec.args=ring-100 run"`, and `once` to run it a single time.
 
 Old side, including the small programs and the temporary changes: see `benchmarks/old/README.md`.
 
-For the A and B runs, B was built in a separate clone of BPjs, without installing it:
+For the A and B runs, which belong to the hook build, B was built in a separate clone of BPjs, without installing it:
 
 ```powershell
 git switch -c hook-on-release 0.15.0
@@ -341,9 +369,20 @@ java "-XX:FlightRecorderOptions=stackdepth=2048" "-XX:StartFlightRecording=filen
 
 and the same with `ring-1000 verify once`.
 
+The methods of the context layer were timed in a separate run, and the counts printed from its recording:
+
+```powershell
+$p = "il.ac.bgu.cs.bp.bpjs.context."
+$methods = "${p}ContextStorageStrategy::eventSelected;${p}ContextEngine::applyEffect;${p}ContextDatabase::load;${p}ContextDatabase::readTable;${p}ContextDatabase::reload;${p}ContextDatabase::select"
+java "-XX:StartFlightRecording:filename=ttt-timing.jfr,method-timing=$methods" -cp <test class path> il.ac.bgu.cs.bp.bpjs.context.benchmark.Benchmark ttt-verify verify once
+jfr print --events jdk.MethodTiming ttt-timing.jfr
+```
+
 ## What was not measured
 
 - Memory use.
+- The old side was not measured again when the new side was measured again.
+- The comparison of the BPjs builds A and B was not repeated on the current implementation.
 - The speed of verification of programs with effects, old against new. The only figure is HotCold on modified old
   code, which reaches a different number of states (115 against 34); that difference was not investigated, and nor
   was which of the two changes lets the old HotCold verification finish.
