@@ -668,6 +668,7 @@ class EffectsAndReadsTest {
 
         assertTrue(message.contains("a call to ctx.bthread failed: ctx.bthread"), message);
     }
+
     @Test
     void aStartFailureCarriesTheMessageOfWhatAnArgumentThrew() {
         String bthread = "ctx.bthread('c', 'Occupied', function () {}, {get endWithContext() { %s }})";
@@ -1245,6 +1246,13 @@ class EffectsAndReadsTest {
     }
 
     /** The query reads the table although it spells the name as only H2's folding of case matches. */
+    @Test
+    void keywordsInEitherOfH2sFoldingsAreRejectedInAProgram() {
+        assertMisuseIsAViolation("ctx.runQuery('SELECT _ROW\u0130D_ FROM room')", "_ROWID_");
+        assertMisuseIsAViolation("ctx.runQuery('SELECT * FROM \uFB01nal TABLE(UPDATE room SET occupied = TRUE)')",
+                "FINAL TABLE");
+    }
+
     @Test
     void aBoundQueryThatSpellsItsTableWithADotlessIIsReRun() {
         assertEquals(List.of("drop", "n=0"), run(program(

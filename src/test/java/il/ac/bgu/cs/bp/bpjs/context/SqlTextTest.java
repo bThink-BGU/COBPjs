@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 import java.util.Set;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -113,6 +114,33 @@ class SqlTextTest {
         assertEquals("INSERT", SqlText.firstKeyword("\u0131nsert INTO t VALUES (1)"));
         assertTrue(SqlText.identifiers("SELECT * FROM p\u0131ece").contains("piece"));
         assertTrue(SqlText.identifiers("SELECT * FROM \"P\u0131ece\"").contains("piece"));
+    }
+
+    /**
+     * H2 compares some keywords by the upper case of the whole word, which turns the ligature fi into FI, and
+     * others character by character, which takes a capital dotted I for an I.
+     */
+    @Test
+    void readsAKeywordByEitherOfH2sFoldingsOfCase() {
+        assertAll(
+                () -> assertEquals("_ROWID_", SqlText.stateOutsideContext("SELECT _ROW\u0130D_ FROM t")),
+                () -> assertEquals("_ROWID_", SqlText.stateOutsideContext("SELECT \"_ROW\u0130D_\" FROM t")),
+                () -> assertEquals("FINAL TABLE",
+                        SqlText.stateOutsideContext("SELECT * FROM \uFB01nal TABLE(DELETE FROM t)")),
+                () -> assertEquals("FINAL TABLE",
+                        SqlText.stateOutsideContext("SELECT * FROM F\u0130NAL TABLE(DELETE FROM t)")),
+                () -> assertEquals("FINAL TABLE",
+                        SqlText.stateOutsideContext("SELECT * FROM \uFB01nal /* c */ TABLE(DELETE FROM t)")),
+                () -> assertEquals("INSERT", SqlText.firstKeyword("\u0130NSERT INTO t VALUES (1)")),
+                () -> assertTrue(SqlText.isSchemaStatement("CREATE \u0130NDEX i ON t(v)")),
+                () -> assertTrue(SqlText.isSchemaStatement("CREATE UN\u0130QUE \u0131NDEX i ON t(v)")),
+                () -> assertTrue(SqlText.isLeftToTheDatabase("CREATE AL\u0130AS f FOR 'x.y'")));
+    }
+
+    @Test
+    void lettersOfAnotherLanguageInALiteralAreNoKeywords() {
+        assertNull(SqlText.stateOutsideContext(
+                "SELECT '\uFB01nal TABLE( _ROW\u0130D_ F\u0131NAL TABLE(', \u0131s\u0131k FROM \u0130l"));
     }
 
     @Test

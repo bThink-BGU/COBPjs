@@ -57,8 +57,16 @@ final class SqlText {
             "LOCAL", "TEMPORARY", "TEMP", "LINKED", "UNIQUE", "NULLS", "NOT", "ALL", "DISTINCT", "HASH", "SPATIAL",
             "MATERIALIZED");
 
+    /** The keywords that the checks of SQL text look for. */
+    private static final List<String> KEYWORDS = List.of("_ROWID_", "FINAL", "NEW", "OLD", "TABLE", "ORDER", "BY",
+            "CREATE", "ALTER", "OR", "REPLACE", "FORCE", "CACHED", "MEMORY", "GLOBAL", "LOCAL", "TEMPORARY", "TEMP",
+            "LINKED", "UNIQUE", "NULLS", "NOT", "ALL", "DISTINCT", "HASH", "SPATIAL", "MATERIALIZED", "INDEX", "VIEW",
+            "SEQUENCE", "TRIGGER", "SYNONYM", "ALIAS", "SELECT", "WITH", "VALUES", "INSERT", "UPDATE", "DELETE",
+            "MERGE");
+
     private static final String SCHEMA_KINDS =
             "CREATE TABLE, CREATE INDEX, CREATE VIEW, ALTER TABLE, ALTER INDEX and ALTER VIEW";
+
     private SqlText() {
     }
 
@@ -183,7 +191,7 @@ final class SqlText {
     /** The first word of the statement in upper case, or {@code ""} if there is none. */
     static String firstKeyword(String statement) {
         List<String> words = codeWords(statement);
-        return words.isEmpty() ? "" : upper(words.get(0));
+        return words.isEmpty() ? "" : asKeyword(words.get(0));
     }
 
     /** Whether a CREATE or ALTER statement is of a kind and form that may define a schema. */
@@ -220,12 +228,27 @@ final class SqlText {
 
     private static List<String> upperCaseWords(String statement) {
         return codeWords(statement).stream()
-                .map(SqlText::upper)
+                .map(SqlText::asKeyword)
                 .collect(Collectors.toList());
     }
+
     /** The upper case of a word as H2 has it, which it compares keywords and names by: a dotless i gives I. */
     private static String upper(String word) {
         return word.toUpperCase(Locale.ENGLISH);
+    }
+
+    /**
+     * Whether H2 may read a word of SQL code as the keyword, which is given in upper case. It compares some
+     * keywords by the upper case of the whole word, which makes FI of the ligature fi, and others character by
+     * character, which takes a capital dotted I for an I; either counts.
+     */
+    private static boolean isKeyword(String word, String keyword) {
+        return upper(word).equals(keyword) || word.equalsIgnoreCase(keyword);
+    }
+
+    /** The keyword that H2 may read the word as, or else the word in upper case. */
+    private static String asKeyword(String word) {
+        return KEYWORDS.stream().filter(keyword -> isKeyword(word, keyword)).findFirst().orElseGet(() -> upper(word));
     }
 
     /** The one spelling of all names that H2 takes for the same, in lower case. */
@@ -277,7 +300,7 @@ final class SqlText {
         for (Segment segment : segments(sql)) {
             if (segment.kind == Kind.CODE) {
                 code.append(sql, segment.start, segment.end);
-            } else if (segment.kind == Kind.QUOTED && upper(unquoted(sql, segment)).equals("_ROWID_")) {
+            } else if (segment.kind == Kind.QUOTED && isKeyword(unquoted(sql, segment), "_ROWID_")) {
                 return "_ROWID_";
             } else {
                 // what is in a literal or a comment is not used, and a comment separates words
@@ -288,11 +311,18 @@ final class SqlText {
         if (variable >= 0) {
             return "the session variable @" + code.substring(variable + 1, wordEnd(code.toString(), variable + 1));
         }
-        if (codeWords(code.toString()).stream().anyMatch(word -> upper(word).equals("_ROWID_"))) {
+        if (codeWords(code.toString()).stream().anyMatch(word -> isKeyword(word, "_ROWID_"))) {
             return "_ROWID_";
         }
         Matcher delta = DELTA_TABLE.matcher(code);
-        return delta.find() ? upper(delta.group(1)) + " TABLE" : null;
+        if (!delta.find()) {
+            // the upper case can be longer than the text, so it only serves to tell whether there is a match
+            delta = DELTA_TABLE.matcher(upper(code.toString()));
+            if (!delta.find()) {
+                return null;
+            }
+        }
+        return asKeyword(delta.group(1)) + " TABLE";
     }
 
     /** The name a quoted identifier segment stands for. */
@@ -309,7 +339,7 @@ final class SqlText {
     static boolean hasOrderBy(String sql) {
         List<String> words = codeWords(sql);
         for (int i = 1; i < words.size(); i++) {
-            if (upper(words.get(i - 1)).equals("ORDER") && upper(words.get(i)).equals("BY")) {
+            if (isKeyword(words.get(i - 1), "ORDER") && isKeyword(words.get(i), "BY")) {
                 return true;
             }
         }

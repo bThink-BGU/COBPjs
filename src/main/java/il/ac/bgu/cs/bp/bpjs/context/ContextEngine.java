@@ -157,7 +157,8 @@ public final class ContextEngine implements AutoCloseable {
             db.executeDdl(sql);
             if (refusal != null) {
                 throw new BPjsRuntimeException(refusal);
-            }        });
+            }
+        });
     }
 
     public void populate(String table, List<Map<String, Object>> rows) {
