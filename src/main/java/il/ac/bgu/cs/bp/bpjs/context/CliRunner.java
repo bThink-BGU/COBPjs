@@ -168,7 +168,7 @@ public class CliRunner {
                     vfr.addInspection(ExecutionTraceInspections.HOT_BTHREADS);
                     vfr.addInspection(ExecutionTraceInspections.HOT_TERMINATIONS);
                 }
-                String maxDepthStr = keyForValue(Option.MAX_TRACE_LENGTH, args);
+                String maxDepthStr = valueForKey(Option.MAX_TRACE_LENGTH, args);
                 if (maxDepthStr != null) {
                     try {
                         long maxDepth = Long.parseLong(maxDepthStr.trim());
@@ -239,7 +239,7 @@ public class CliRunner {
         return Arrays.stream(args).anyMatch(s -> s.trim().equals(aSwitch.flag));
     }
 
-    private static String keyForValue(Option option, String args[]) {
+    private static String valueForKey(Option option, String args[]) {
         String aKey = option.flag;
         for (int idx = 0; idx < args.length; idx++) {
             if (args[idx].startsWith(aKey + "=")) {
