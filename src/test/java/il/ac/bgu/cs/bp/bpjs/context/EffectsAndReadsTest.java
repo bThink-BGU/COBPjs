@@ -15,6 +15,7 @@ import il.ac.bgu.cs.bp.bpjs.model.StringBProgram;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -193,13 +194,20 @@ class EffectsAndReadsTest {
             + " \"UPDATE room SET occupied = TRUE WHERE id = 'r1';"
             + " UPDATE room SET occupied = TRUE WHERE id = :room\")";
 
-    /** The initial image is the only one, and the database still gives its content. */
-    private static void assertContextUnchanged(BProgram bprog) {
+    /**
+     * The only image the engine keeps is the current one, which the state holds and reads are answered from,
+     * and it still gives the initial content.
+     */
+    private static void assertContextUnchanged(BProgram bprog, BProgramSyncSnapshot current) {
         ContextEngine engine = ContextBProgram.engineOf(bprog);
+        ContextImage image = (ContextImage) current.getDataStore().get(ContextBProgram.STORE_KEY);
         assertEquals(1, engine.imageCount());
+        assertSame(image, engine.adopt(new ContextImage(image.tables().values())));
         assertThrows(IllegalStateException.class, () -> engine.byId(1));
-        assertEquals(0, engine.select(engine.start(), "SELECT * FROM room WHERE occupied", ParamSource.NONE)
-                .rows().size());
+        assertEquals(List.of(List.of("r1", false), List.of("r2", false)),
+                engine.select(image, "SELECT * FROM room ORDER BY id", ParamSource.NONE).rows().stream()
+                        .map(Arrays::asList)
+                        .collect(Collectors.toList()));
     }
 
     private static void assertRunFailsLeavingContextUnchanged(String effect, String event, String... messageParts) {
@@ -214,7 +222,7 @@ class EffectsAndReadsTest {
         }
         assertSame(ContextBProgram.engineOf(bprog).start(),
                 recorder.snapshots().get(0).getDataStore().get(ContextBProgram.STORE_KEY));
-        assertContextUnchanged(bprog);
+        assertContextUnchanged(bprog, recorder.snapshots().get(0));
     }
 
     private static void assertViolationLeavingContextUnchanged(String effect, String event, String... messageParts) {
@@ -227,7 +235,8 @@ class EffectsAndReadsTest {
         for (String part : messageParts) {
             assertTrue(description.contains(part), description);
         }
-        assertContextUnchanged(bprog);
+        assertContextUnchanged(bprog,
+                result.getViolation().orElseThrow().getCounterExampleTrace().getNodes().get(0).getState());
     }
 
     @Test
