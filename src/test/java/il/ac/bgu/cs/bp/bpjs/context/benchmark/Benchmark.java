@@ -169,11 +169,14 @@ public final class Benchmark {
 
         long start = System.nanoTime();
         Outcome outcome;
-        try (ContextBProgram bprog = program(name)) {
-            outcome = mode.equals("verify") ? verify(bprog, name) : run(bprog, rooms(name));
+        try {
+            try (ContextBProgram bprog = program(name)) {
+                outcome = mode.equals("verify") ? verify(bprog, name) : run(bprog, rooms(name));
+            }
+            outcome.millis = (System.nanoTime() - start) / 1_000_000;
+        } finally {
+            watchdog.interrupt();
         }
-        outcome.millis = (System.nanoTime() - start) / 1_000_000;
-        watchdog.interrupt();
         System.out.println("# " + name + ";" + mode + " " + label + ": " + outcome.millis + " ms, states "
                 + outcome.states + ", edges " + outcome.edges + ", " + outcome.verdict);
         return outcome;
