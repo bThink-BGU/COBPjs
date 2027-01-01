@@ -21,7 +21,15 @@ This version (0.7.0) is built from source. The releases up to 0.6.15, including 
 
 Building needs Java 11 or later, Maven, and the BPjs build `0.15.0-cobp-hook` (branch `cobp-sync-snapshot-hook` of BPjs) installed in your local Maven repository, until that hook is part of a BPjs release. Until then the CI workflows of this repository cannot build it either.
 
-With BPjs installed, run `mvn install` in this repository and add the dependency to your project:
+To install that BPjs build:
+
+````powershell
+git clone -b cobp-sync-snapshot-hook https://github.com/bThink-BGU/BPjs.git
+cd BPjs
+mvn install "-Dmaven.test.skip=true"
+````
+
+This installs `0.15.0-cobp-hook`, without running BPjs's tests. Then run `mvn install` in this repository and add the dependency to your project:
 
 ````xml
 <dependencies>
@@ -126,7 +134,7 @@ it reports the failed assertion `A light is on in an empty room`, with the trace
 
 ### The `ctx` API
 
-Definitions are allowed only at the top level of the program, not in a b-thread or an effect. If one fails, the program does not start, even if the error was caught.
+Definitions are allowed only at the top level of the program, not in a b-thread or an effect. A definition that the database or the context layer rejects (bad SQL, a table without a primary key, a duplicate name, ...) stops the program from starting, even if the error was caught. An argument of the wrong type is an ordinary JS error, which stops the program only if it is not caught.
 
 | Call | Meaning |
 |------|---------|
@@ -153,7 +161,7 @@ In a function effect only:
 | `db.query(sql, params)` | A read that sees the changes the effect has made so far. |
 | `db.exec(sql, params)` | Change the context; returns the number of changed rows. |
 
-`sync`, `bthread`, `Event` and `EventSet` are short forms of the `bp` calls. `sync` is a plain BPjs sync that adds the b-thread's `request`, `waitFor`, `block` and `interrupt` stack in `bp.thread.data`. `bp.sync` and `bp.registerBThread` can be used too.
+`sync`, `bthread`, `Event` and `EventSet` are short forms of the `bp` calls. `sync` is a plain BPjs sync that adds the b-thread's `request`, `waitFor`, `block` and `interrupt` stack in `bp.thread.data`. `bp.sync` and `bp.registerBThread` can be used too, but `sync` fails in a b-thread that was registered with `bp.registerBThread`: use `bp.sync` there, or register the b-thread with `bthread`.
 
 ### Rules
 
@@ -197,11 +205,11 @@ In a function effect only:
 **Order of results**
 
 * In a b-thread, `ctx.runQuery(name)` orders the results by identity. An `ORDER BY` in the named query does not change that.
-* `ctx.runQuery(selectSql)` and `db.query` follow `ORDER BY`, and otherwise sort by all the columns. Inside a function effect, `ctx.runQuery(name)` behaves this way too.
+* `ctx.runQuery(selectSql)` and `db.query` sort the rows by all the columns, unless the words `ORDER BY` appear anywhere in the statement, also in a subquery or a window function. Then the rows are not sorted and come in the order the database returns them. Inside a function effect, `ctx.runQuery(name)` behaves this way too.
 
 **Contextual b-threads**
 
-* There is one live copy per result. It starts in the same step as the effect that created the result, and sees the updated context at once. A change to a column that is not part of the identity keeps the same copy.
+* There is one live copy per result. Results in the initial data get theirs when the program starts. A later copy starts in the same step as the effect that created the result, and sees the updated context at once. A change to a column that is not part of the identity keeps the same copy.
 * When the result leaves, the copy is ended, without being woken, even if it requested or waited for that event. If it set an interrupt handler (`bp.setInterruptHandler`), the handler runs. B-threads forked by the copy (`bp.fork()`) end with it.
 * Only the net change of an effect counts: a result that leaves and returns within one effect changes nothing.
 * A copy whose function returned is not restarted while its result stays.
@@ -211,7 +219,7 @@ In a function effect only:
 
 * A seed is a read-only row that shows the current values of its result, also after the program state was copied or serialized. `ctx.freeze(seed)` gives a copy that does not change.
 * If the result has left the context (`endWithContext: false`), the identity columns are still readable, reading another column is an error, and `ctx.isActive(seed)` is `false`.
-* Inside an effect, a seed reached through the event's data shows the values it had when the event was selected.
+* Inside an effect, a seed reached through the event's data shows the values it had when the event was selected. In a function effect `ctx.isActive(seed)` also answers for that moment, even after the effect deleted the row.
 * The rows returned by `ctx.runQuery` and `db.query` are copies. Assigning to a column of a row or a seed is an error.
 
 **Regular b-threads**
@@ -223,10 +231,27 @@ In a function effect only:
 `ContextBProgram` is a `BProgram` that loads your files from the classpath (for example `src/main/resources`). Close it to release the database.
 
 ````java
-try (ContextBProgram bprog = new ContextBProgram("dal.js", "bl.js")) {
-    BProgramRunner runner = new BProgramRunner(bprog);
-    runner.addListener(new PrintBProgramRunnerListener());
-    runner.run();
+// the imports for all the Java samples in this README
+import il.ac.bgu.cs.bp.bpjs.analysis.DfsBProgramVerifier;
+import il.ac.bgu.cs.bp.bpjs.analysis.ExecutionTraceInspections;
+import il.ac.bgu.cs.bp.bpjs.analysis.VerificationResult;
+import il.ac.bgu.cs.bp.bpjs.context.ContextBProgram;
+import il.ac.bgu.cs.bp.bpjs.context.ContextEngine;
+import il.ac.bgu.cs.bp.bpjs.context.DebugableContextBProgram;
+import il.ac.bgu.cs.bp.bpjs.execution.BProgramRunner;
+import il.ac.bgu.cs.bp.bpjs.execution.listeners.PrintBProgramRunnerListener;
+import il.ac.bgu.cs.bp.bpjs.model.BProgram;
+import il.ac.bgu.cs.bp.bpjs.model.StringBProgram;
+import il.ac.bgu.cs.bp.bpjs.model.eventselection.PrioritizedBSyncEventSelectionStrategy;
+
+public class Main {
+    public static void main(String[] args) {
+        try (ContextBProgram bprog = new ContextBProgram("dal.js", "bl.js")) {
+            BProgramRunner runner = new BProgramRunner(bprog);
+            runner.addListener(new PrintBProgramRunnerListener());
+            runner.run();
+        }
+    }
 }
 ````
 
@@ -235,19 +260,22 @@ try (ContextBProgram bprog = new ContextBProgram("dal.js", "bl.js")) {
 The context is part of the program state, so BPjs verification works as usual:
 
 ````java
-try (ContextBProgram bprog = new ContextBProgram("dal.js", "bl.js")) {
-    VerificationResult result = new DfsBProgramVerifier().verify(bprog);
-    System.out.println(result.isViolationFound()
-            ? result.getViolation().get().describe()
-            : "No violation found");
+static void verify() throws Exception {
+    try (ContextBProgram bprog = new ContextBProgram("dal.js", "bl.js")) {
+        VerificationResult result = new DfsBProgramVerifier().verify(bprog);
+        System.out.println(result.isViolationFound()
+                ? result.getViolation().get().describe()
+                : "No violation found");
+    }
 }
 ````
 
 ### A game that ends
 
-With the verifier's default inspections, the first finished game of the [Tic-Tac-Toe example](src/test/resources/TicTacToe) is reported as a deadlock, since the end of the game blocks every event. To explore all games, inspect only failed assertions:
+With the verifier's default inspections, the first finished game of the [Tic-Tac-Toe example](src/test/resources/TicTacToe) is reported as a deadlock, since the end of the game blocks every event. To explore all games, inspect only failed assertions. The example's files are in `src/test/resources`, so this works with the test classpath of this repository:
 
 ````java
+// in a method that throws Exception
 try (ContextBProgram bprog = new ContextBProgram(
         "TicTacToe/dal.js", "TicTacToe/bl.js", "TicTacToe/verification.js")) {
     bprog.setEventSelectionStrategy(new PrioritizedBSyncEventSelectionStrategy());
@@ -304,7 +332,7 @@ A serialized snapshot normally holds a reference to the context, which only the 
 * Handlers of ordinary BPjs interrupts, and event-set predicates, cannot read the context.
 * BPjs does not report every error thrown inside an interrupt handler. A failed `bp.ASSERT` there is lost.
 * `bp.store` is not available inside an effect. The store key `COBP.context` is reserved.
-* While an SQL effect is applied the context cannot be read, for example by a getter in the event data. Use a function effect to read.
+* `ctx.runQuery` cannot be called while an SQL effect is applied, for example from a getter in the event data. Use a function effect to read.
 * Do not start the name of your own b-threads with `Live copy: `. Live copies are named `Live copy: <name> [<identity>]` and are ended by name.
 * Rows and seeds are not ordinary JS objects: `Object.defineProperty` and similar fail on them.
 * Integers beyond 2^53 lose precision in JS.
@@ -318,13 +346,14 @@ A serialized snapshot normally holds a reference to the context, which only the 
 
 ## Efficiency
 
-* A query that a contextual b-thread is bound to is re-run only after an effect that changed a table it reads. A join is re-run when either table changes. Keeping fast-changing data in a table of its own avoids re-running queries over data that rarely changes.
+* A query that a contextual b-thread is bound to is re-run only after an effect that changed a table it is taken to read. This is decided by the names in the SQL text: a query that names a view is taken to read all tables, and a column or alias that has the name of a table counts as reading that table. In the example above, `person.room` has the name of the table `room`, so a bound query on `person` that mentions the column is also re-run after `light on`.
+* A join is re-run when either table changes. Keeping fast-changing data in a table of its own avoids re-running queries over data that rarely changes.
 * Every live copy is a b-thread, and part of every program state. In the profiled verifications most of the time went to copying and serializing states, so keep an eye on the number of live copies.
 
 [Benchmarks](docs/benchmarks.md) against the earlier implementation, in short:
 
-* Faster: executing programs with effects (about 2.7 and 3.5 times on a synthetic program with 100 and 1000 rooms; within the spread with 10), and their verification now completes.
-* Not faster: TicTacToe verification is slower per transition (18.7 ms against 14.3 ms); its total is lower only because fewer nodes are explored, and with two changes to the old code that make the state counts equal, it is higher.
+* Faster: executing programs with effects (about 2.7 times on a synthetic program with 100 rooms, and 3.5 times with 1000, comparing one cold run on each side; within the spread with 10), and their verification now completes.
+* Not faster: TicTacToe verification is slower per transition (18.7 ms against 14.3 ms); its total is lower only because fewer nodes are explored, and with two changes to the old code that make the state counts equal, it is higher. Part of that time is the new BPjs build itself.
 * That is one program, without effects, on different BPjs and Rhino versions. Memory, and old against new verification of programs with effects, were not measured.
 
 ## Migrating from the old API
@@ -338,9 +367,10 @@ Old programs must be ported.
 | `ctx.registerQuery(name, predicate)`, `ctx.registerWholeDbQuery(name, fn)` | `ctx.query(name, selectSql)` |
 | `ctx.registerEffect(name, function (data) {...})` | `ctx.effect(name, sql)` or `ctx.effect(name, function (db, e) {...})`; the data is `e.data`. |
 | `ctx.insertEntity(entity)`, `ctx.removeEntity(entity)`, changing an entity's fields | `INSERT`, `DELETE`, `UPDATE` in an effect |
-| `ctx.getEntityById(id)` | `ctx.runQuery('SELECT * FROM t WHERE id = :id', {id: id})` |
+| `ctx.getEntityById(id)` | `ctx.runQuery('SELECT * FROM t WHERE id = :id', {id: id})`, which returns an array; it is empty where the old call threw. |
 | `ctx.runQuery(nameOrPredicate)` | `ctx.runQuery(name)` or `ctx.runQuery(selectSql, params)` |
 | `ctx.bthread(name, queryName, fn)` | The same; `fn` gets a read-only seed instead of an entity. |
+| `ctx.isEndOfContextException(e)`, `ctx.rethrowException(e)` | Nothing; they are no longer needed. |
 
 ## Documentation & Relevant links
 * [COBP Paper](https://www.sciencedirect.com/science/article/pii/S095058492030094X) introducing COBP, COLSC, and COBPjs.
@@ -350,7 +380,7 @@ Old programs must be ported.
 * [Tic-Tac-Toe](src/test/resources/TicTacToe) introduces a COBP implementation of the game.
 * [Hot-Cold](src/test/resources/HotCold) introduces a COBP implementation of an extended hot-cold example.
 * [A main class](src/test/java/il/ac/bgu/cs/bp/bpjs/context/Main.java) that runs the examples.
-* Written for the earlier API: [Checkers](https://github.com/AlmogZhivov/Checkers-COBP), a COBP implementation of the Checkers game, and the template project [SampleBPProject](https://github.com/achiyae/SampleBPProject) (branch `COBP`).
+* Written before this version, so expect the earlier API: [Checkers](https://github.com/AlmogZhivov/Checkers-COBP), a COBP implementation of the Checkers game, and the template project [SampleBPProject](https://github.com/achiyae/SampleBPProject) (branch `COBP`).
 * [BPjs documentation and tutorials](http://bpjs.readthedocs.io/en/master/) - a great starting point for BP.
 * [Behavioral Programming](http://www.b-prog.org/) - introduces behavioral programming.
 * [BPjs Google group](https://groups.google.com/forum/#!forum/bpjs)
