@@ -27,6 +27,10 @@ public class ContextBProgram extends ResourceBProgram implements AutoCloseable {
     /** The ctx_proxy of each installed b-program. */
     private static final Map<BProgram, ContextJsProxy> PROXIES = Collections.synchronizedMap(new WeakHashMap<>());
 
+    /** The storage modification strategy that was installed in each b-program. */
+    private static final Map<BProgram, ContextStorageStrategy> STRATEGIES =
+            Collections.synchronizedMap(new WeakHashMap<>());
+
     static {
         BPjs.registerStubberFactory(ContextProxyStubber::new);
         BPjs.registerStubberFactory(ContextImageStubber::forProgram);
@@ -81,7 +85,9 @@ public class ContextBProgram extends ResourceBProgram implements AutoCloseable {
         PROXIES.put(bprog, proxy);
         EffectStep step = new EffectStep();
         bprog.setSyncSnapshotHook(new ContextHook(engine, step));
-        bprog.setStorageModificationStrategy(new ContextStorageStrategy(engine, step));
+        ContextStorageStrategy strategy = new ContextStorageStrategy(engine, step);
+        STRATEGIES.put(bprog, strategy);
+        bprog.setStorageModificationStrategy(strategy);
         bprog.putInGlobalScope("ctx_proxy", proxy);
         if (addLibrarySources) {
             LIBRARIES.forEach(library -> bprog.prependSource(source(library)));
@@ -121,16 +127,27 @@ public class ContextBProgram extends ResourceBProgram implements AutoCloseable {
 
     @Override
     public void setStorageModificationStrategy(StorageModificationStrategy storageModificationStrategy) {
-        requireContextStrategy(storageModificationStrategy);
+        requireOwnStrategy(this, storageModificationStrategy);
         super.setStorageModificationStrategy(storageModificationStrategy);
     }
 
-    /** The context has rules about the store, which another strategy would not keep. */
-    static void requireContextStrategy(StorageModificationStrategy strategy) {
-        if (!(strategy instanceof ContextStorageStrategy)) {
-            throw new UnsupportedOperationException(
-                    "Cannot change the StorageModificationStrategy of a contextual b-program");
+    /**
+     * Accepts only the strategy that was installed in the b-program: it applies the effects and keeps the
+     * context's rules about the store.
+     *
+     * @throws IllegalStateException         if it is the context's strategy of another b-program.
+     * @throws UnsupportedOperationException if it is any other strategy.
+     */
+    static void requireOwnStrategy(BProgram bprog, StorageModificationStrategy strategy) {
+        if (strategy == STRATEGIES.get(bprog)) {
+            return;
         }
+        if (strategy instanceof ContextStorageStrategy) {
+            throw new IllegalStateException("The StorageModificationStrategy is the one of another b-program,"
+                    + " and would apply the effects to that b-program's context");
+        }
+        throw new UnsupportedOperationException(
+                "Cannot change the StorageModificationStrategy of a contextual b-program");
     }
 
     private static Collection<String> withLibraries(Collection<String> resourceNames) {

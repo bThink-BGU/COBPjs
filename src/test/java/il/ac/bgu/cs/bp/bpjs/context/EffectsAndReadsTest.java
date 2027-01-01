@@ -772,6 +772,7 @@ class EffectsAndReadsTest {
                     bthread("z", ENTER_R1, "sync({request: Event('x')})"));
         }
     }
+
     private static final String FORKING = String.join("\n",
             "bp.registerBThread('forker', function () {",
             "  bp.sync({request: bp.Event('enter', {room: 'r1'})})",
@@ -887,6 +888,41 @@ class EffectsAndReadsTest {
         assertTrue(violation instanceof DetectedSafetyViolation, violation.describe());
         assertTrue(((DetectedSafetyViolation) violation).getDetectedViolation() instanceof FailedAssertionViolation);
         assertTrue(violation.describe().contains("broken rule"), violation.describe());
+    }
+
+    @Test
+    void failedAssertionInAnEffectIsAFailedAssertionOfARun() {
+        String[] behaviour = {
+                "ctx.effect('check', function (db) {",
+                "  db.exec('UPDATE room SET occupied = TRUE')",
+                "  bp.ASSERT(false, 'broken rule')",
+                "})",
+                bthread("bt", "sync({request: Event('check')})")};
+
+        TestSupport.Outcomes outcomes = runAndVerify(DAL, String.join("\n", behaviour));
+
+        outcomes.assertAgree();
+        assertTrue(outcomes.errors.isEmpty(), outcomes.errors::toString);
+        assertEquals(1, outcomes.failedAssertions.size());
+        assertTrue(outcomes.failedAssertions.get(0).getMessage().contains("broken rule"));
+        BProgram bprog = program(DAL, String.join("\n", behaviour));
+        TestSupport.SnapshotRecorder recorder = bprog.setEventSelectionStrategy(new TestSupport.SnapshotRecorder());
+        assertThrows(AssertionError.class, () -> run(bprog));
+        assertContextUnchanged(bprog, recorder.snapshots().get(0));
+    }
+
+    /**
+     * An interrupt handler runs outside b-threads and hooks, where bp.store does not fail unless the effect of an
+     * earlier event left it refused.
+     */
+    @Test
+    void bpStoreIsRefusedOnlyWhileTheEffectRuns() {
+        assertEquals(List.of("go", "stop"), runWithDal(
+                "ctx.effect('go', function (db) { db.exec('UPDATE room SET occupied = TRUE') })",
+                bthread("interrupted",
+                        "bp.setInterruptHandler(function () { bp.store.get('x') })",
+                        "sync({waitFor: Event('never'), interrupt: Event('stop')})"),
+                bthread("requester", "sync({request: Event('go')})", "sync({request: Event('stop')})")));
     }
 
     @Test
@@ -1715,6 +1751,7 @@ class EffectsAndReadsTest {
         assertFalse(outcomes.verification.isViolationFound());
         assertEquals(List.of("go", "handler: applied=true refused"), outcomes.runEvents);
     }
+
     private static final String UNCHANGING = String.join("\n",
             "ctx.effect('vacate', `UPDATE room SET occupied = FALSE WHERE id = :room`)",
             "bthread('bt', function () {",
@@ -1772,6 +1809,7 @@ class EffectsAndReadsTest {
             assertDidNotRun(() -> hook.afterEventSelected(event, null));
         }
     }
+
     private static void assertDidNotRun(Executable hookCall) {
         IllegalStateException e = assertThrows(IllegalStateException.class, hookCall);
         assertTrue(e.getMessage().contains("strategy's step did not run"), e.getMessage());

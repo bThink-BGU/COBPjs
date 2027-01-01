@@ -4,6 +4,7 @@ import il.ac.bgu.cs.bp.bpjs.model.BProgram;
 import il.ac.bgu.cs.bp.bpjs.model.StorageModificationStrategy;
 import il.ac.bgu.cs.bp.bpjs.model.StringBProgram;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.ByteArrayOutputStream;
@@ -78,6 +79,27 @@ class EntryPointsTest {
         try (DebugableContextBProgram bprog = new DebugableContextBProgram("base.js", "context.js", DAL, BL)) {
             assertThrows(UnsupportedOperationException.class,
                     () -> bprog.setStorageModificationStrategy(StorageModificationStrategy.PASSTHROUGH));
+        }
+    }
+
+    @Test
+    void theStrategyOfAnotherContextualProgramIsRejected() {
+        try (ContextBProgram other = new ContextBProgram(DAL, BL);
+             ContextBProgram bprog = new ContextBProgram(DAL, BL);
+             DebugableContextBProgram debugable = new DebugableContextBProgram("base.js", "context.js", DAL, BL)) {
+            StorageModificationStrategy foreign = other.getStorageModificationStrategy();
+
+            for (Executable setting : List.<Executable>of(() -> bprog.setStorageModificationStrategy(foreign),
+                    () -> debugable.setStorageModificationStrategy(foreign))) {
+                IllegalStateException e = assertThrows(IllegalStateException.class, setting);
+                assertTrue(e.getMessage().contains("another b-program"), e.getMessage());
+            }
+
+            // its own strategy may be set again
+            bprog.setStorageModificationStrategy(bprog.getStorageModificationStrategy());
+            debugable.setStorageModificationStrategy(debugable.getStorageModificationStrategy());
+            assertEquals(TRACE, run(bprog));
+            assertEquals(TRACE, run(debugable));
         }
     }
 

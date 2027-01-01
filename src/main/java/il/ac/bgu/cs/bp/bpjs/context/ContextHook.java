@@ -57,6 +57,7 @@ final class ContextHook implements SyncSnapshotHook {
             updateLiveCopies(outcome.before(), outcome.after(), hc);
         }
     }
+
     private void updateLiveCopies(ContextImage before, ContextImage after, HookContext hc) {
         for (ContextEngine.QueryChange change : engine.changes(before, after)) {
             for (ContextEngine.CbtDef cbt : engine.cbtsOf(change.query)) {

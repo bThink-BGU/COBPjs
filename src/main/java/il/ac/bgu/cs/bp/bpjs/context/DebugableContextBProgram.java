@@ -48,7 +48,7 @@ public class DebugableContextBProgram extends ResourceBProgram implements AutoCl
 
     @Override
     public void setStorageModificationStrategy(StorageModificationStrategy storageModificationStrategy) {
-        ContextBProgram.requireContextStrategy(storageModificationStrategy);
+        ContextBProgram.requireOwnStrategy(this, storageModificationStrategy);
         super.setStorageModificationStrategy(storageModificationStrategy);
     }
 }
