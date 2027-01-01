@@ -5,20 +5,35 @@ SQL context at `cd01109`, with the benchmark added on top (no change under `src/
 
 ## Summary
 
-**Under verification, the old implementation does not recognise states it has visited, and on programs with
-effects it applies only the first effect of a path.** Its state counts are therefore nodes of an unrolled tree, and
-its verification results on programs with effects are not comparable with anything. The only like-for-like
-verification comparison with the old implementation is TicTacToe's time per transition, and there the **new side
-is slower**: 18.7 ms against 14.3 ms. The old HotCold and ring verification results are not a speed comparison
-at all. See "The old verifier" below.
+**Clearly better on the new side**
 
-- `ttt-verify`: new takes 59.2 s and old 74.5 s. The lower total comes from exploring fewer nodes, not from
-  faster steps. With two temporary changes to the old code that remove the two problems above, both sides
-  explore the same 3094 states and 3165 edges, and **the new side is slower in total**: 59.2 s against 51.1 s.
-- Event execution (`ring-N;run`): new takes less time at N = 100 and N = 1000. At N = 10 the two are within
-  the spread of the single runs.
-- In profiles of the new side, BPjs serialization and state copying has 81% of the samples of `ttt-verify` and
-  83% of those of `ring-1000;verify`; H2 and the context engine together have 0.5% and 2.1%.
+- Executing events: `ring-100;run` takes 694 ms against 1901 ms (about 2.7 times faster). `ring-1000;run` takes
+  35.4 s against 122.7 s (about 3.5 times), comparing one cold run on each side. With 10 rooms the difference is
+  within the spread of the runs.
+- Verifying programs with effects completes: every ring reaches the expected 10, 100 and 1000 states, and HotCold
+  takes 378 ms. The old verifier stops the rings at 3 states and did not finish HotCold in 10 minutes.
+
+**Where the new side is not faster**
+
+- **On TicTacToe verification the new side is slower**: 18.7 ms per transition against 14.3 ms. Its lower total
+  (59.2 s against 74.5 s) comes from exploring fewer nodes, not from faster steps. With two temporary changes to
+  the old code, both sides reach the same number of states and edges, and **the new side is slower in total**:
+  59.2 s against 51.1 s.
+- This is one program, and it defines no effect.
+- The two sides run different BPjs versions (0.13.0 and 0.15.0-cobp-hook) and Rhino versions (1.8.0 and 1.9.1).
+- The new side's own BPjs build is part of its time: on this case it took 11.0 s and 6.8 s longer than the 0.15.0
+  release with the hook, in two pairs of cold runs. So not all of the new side's time is due to the context layer;
+  how much of the gap to the old side the build explains was not measured.
+
+**Not comparable**
+
+- Old verification results on programs with effects, and old state counts, because the old verifier does not
+  recognise visited states and applies only the first effect of a path (see "The old verifier").
+
+**Not measured**
+
+- Among other things, memory use, and the speed of verifying programs with effects against the old side (the one
+  HotCold figure from modified old code is not like-for-like). See "What was not measured" at the end.
 
 ## Machine
 
@@ -76,12 +91,13 @@ The programs are each written in the API of their side:
 ## Results
 
 Times are in milliseconds. "Runs" are the three timed runs, without the warm-up. The old side is the unchanged
-implementation (apart from the line above); its verification state counts are tree nodes.
+implementation (apart from the line above); its verification state counts include a state again each time it is
+reached.
 
 | Case | Mode | Old median | Old runs | New median | New runs |
 |------|------|-----------:|----------|-----------:|----------|
 | ttt-verify | verify | 74509 | 76457, 74509, 73049 | 59207 | 59557, 58990, 59207 |
-| hotcold-verify | verify | did not finish in 10 min | | 378 | 424, 378, 318 |
+| hotcold-verify | verify | not comparable (did not finish in 10 min) | | 378 | 424, 378, 318 |
 | ring-10 | verify | not comparable (3 states) | 44, 34, 30 | 89 | 116, 89, 81 |
 | ring-10 | run | 142 | 183, 142, 114 | 117 | 155, 117, 95 |
 | ring-100 | verify | not comparable (3 states) | 92, 67, 51 | 898 | 899, 898, 756 |
@@ -90,7 +106,8 @@ implementation (apart from the line above); its verification state counts are tr
 | ring-1000 | run | 122700 (one run) | | 30154 | 30765, 29817, 30154 |
 
 The old `ring-1000;run` is a single run in a cold JVM, because it took more than 2 minutes. The warm-up run of
-the new side, which is the comparable figure, took 35404 ms.
+the new side, which is the comparable figure, took 35404 ms: about 3.5 times less. In `ring-100;run` the new median is
+about 2.7 times less than the old one.
 
 States and edges:
 
@@ -125,9 +142,9 @@ query and no effect, and are also run without the context layer, as plain BPjs 0
 
 | Program | With the old context layer (states / edges) | Without it |
 |---------|---------------------------------------------|------------|
-| `independent.js`: three b-threads, each requesting its own event once | 11 / 15 | 8 / 12 |
+| `independent.js`: three b-threads, each requesting its own event once, trace limit 50 | 11 / 15 | 8 / 12 |
 | `cycle.js`: a cycle of two states, trace limit 50 | 50 / 49 | 2 / 2 |
-| `ring.js` with 5 rooms (5 states expected) | 3 / 2 | |
+| `ring.js` with 5 rooms, trace limit 2000 (5 states expected) | 3 / 2 | |
 
 - With the context layer, states that have running b-threads are not recognised when reached again. `independent`
   follows all 15 transitions of the tree of event orders (its 11 states are the 10 nodes before the ends, and the
@@ -159,16 +176,19 @@ and BPjs copies that scope along with each snapshot, by serialization, under ver
 
 Each was checked by changing `ContextProxy` temporarily, in the throwaway worktree only:
 
-| Change | `independent` | `cycle` | `ring`, 5 rooms |
+| Change | `independent` | `cycle` | `ring`, 5 rooms, trace limit 2000 |
 |--------|---------------|---------|-----------------|
 | none | 11 / 15 | 50 / 49 | 3 / 2 |
 | `equals` and `hashCode` that make all instances equal | 8 / 12 | 2 / 2 | 3 / 2 |
 | `effectFinished` made `transient` | 11 / 15 | 50 / 49 | 2000 / 1999 |
 | both | 8 / 12 | 2 / 2 | 5 / 5 |
 
+With only `effectFinished` transient, the ring's effects are applied but states are still not recognised, so the
+ring is unrolled up to the trace limit (2000 / 1999).
+
 ### The old verifier with both changes
 
-To see what the times would be without these two problems, the benchmark's verification cases were also run with
+To see how the old side does without these two problems, the benchmark's verification cases were also run with
 both changes. **This is modified old code, not the old implementation**, measured in the same way (median of three
 runs after a warm-up):
 
@@ -177,7 +197,8 @@ runs after a warm-up):
 | ttt-verify | 3094 / 3165, 51082 (47405, 51082, 53169) | 3094 / 3165, 59207 |
 | hotcold-verify | 115 / 348, 1385 (1495, 1385, 1221) | 34 / 103, 378 |
 
-- TicTacToe is explored identically, and the new side is slower: 18.7 ms per transition against 16.1 ms.
+- On TicTacToe both sides reach the same number of states and edges (only the counts were compared), and the new
+  side is slower: 18.7 ms per transition against 16.1 ms.
 - HotCold now finishes. The state counts of the two sides differ, which was not investigated, so its times are
   not like-for-like. Which of the two changes lets it finish was not tried.
 
@@ -259,9 +280,15 @@ Of the serialization samples, 2145 were led to by `SavedStates$State.rebuild`, 2
 
 ## Is the cost per transition from the BPjs build?
 
-The new side's `ttt-verify` was also run with another BPjs jar: the 0.15.0 release with the hook only (B), in
-place of the build the new side uses (A). **A and B differ by 17 commits, not only by the packed saved states.**
-Only that jar differs on the class path. The two were run alternately, one run each time, without warm-up:
+The new side's `ttt-verify` was also run with another BPjs jar in place of the one the new side uses:
+
+- A, the one the new side uses: BPjs branch `cobp-sync-snapshot-hook` at `ad5e1ee`, which is three hook commits
+  (`97ff0a4`, `bf65452`, `ad5e1ee`) on top of `3e1fa48`.
+- B: the tag `0.15.0` (`f4352b6`) with the first two hook commits, `97ff0a4` and `bf65452`, applied on top.
+
+**A and B differ by 18 commits: the 17 from `0.15.0` to `3e1fa48`, which include the packed saved states, and the
+third hook commit.** Only that jar differs on the class path. The two were run alternately, one run each time,
+without warm-up:
 
 | Run | States / edges | Time (ms) |
 |-----|----------------|----------:|
@@ -270,10 +297,9 @@ Only that jar differs on the class path. The two were run alternately, one run e
 | A, second | 3094 / 3165 | 63036 |
 | B, second | 3094 / 3165 | 56253 |
 
-In both pairs B was faster, by 11.0 s and by 6.8 s. So those 17 commits add to the time of this case, and most of
-the time remains without them. Which of the commits, and what share belongs to the saved states, was not measured.
-
-Not measured: memory use.
+In both pairs B was faster, by 11.0 s and by 6.8 s. So what A has and B lacks adds to the time of this case, and
+most of the time remains without it. Which of the commits, and what share belongs to the saved states, was not
+measured.
 
 ## Reproducing
 
@@ -289,8 +315,22 @@ JVM, add `"-Dexec.args=ring-100 run"`, and `once` to run it a single time.
 
 Old side, including the small programs and the temporary changes: see `benchmarks/old/README.md`.
 
-For the A and B runs, the jar of the 0.15.0 release with the hook was built (not installed) and put in place of
-the `0.15.0-cobp-hook` jar on the test class path.
+For the A and B runs, B was built in a separate clone of BPjs, without installing it:
+
+```powershell
+git switch -c hook-on-release 0.15.0
+git cherry-pick 97ff0a4 bf65452
+mvn -q -B "-Dmaven.test.skip=true" package
+```
+
+The tests are skipped, including their compilation, because a test of the hook calls `Violation.describe()`, which
+0.15.0 does not have. For the measurement the version in `pom.xml` was also changed to
+`0.15.0-cobp-hook-on-release`, which changes only the name of the jar. Its path then replaced that of the
+`0.15.0-cobp-hook` jar (A, built from `ad5e1ee`) on the test class path, and the benchmark class was run directly:
+
+```powershell
+java -cp <test class path> il.ac.bgu.cs.bp.bpjs.context.benchmark.Benchmark ttt-verify verify once
+```
 
 The profiles were recorded by running the benchmark class directly, with the test class path:
 
@@ -299,3 +339,14 @@ java "-XX:FlightRecorderOptions=stackdepth=2048" "-XX:StartFlightRecording=filen
 ```
 
 and the same with `ring-1000 verify once`.
+
+## What was not measured
+
+- Memory use.
+- The speed of verification of programs with effects, old against new. The only figure is HotCold on modified old
+  code, which reaches a different number of states (115 against 34); that difference was not investigated, and nor
+  was which of the two changes lets the old HotCold verification finish.
+- The old side was not profiled, so why its time per transition differs is not established.
+- `run` mode was profiled on neither side, so why the new side is faster there is not known.
+- `ring-100;verify` was not profiled, so why the time per state grows from N = 100 to N = 1000 is not known.
+- Which of the commits between the BPjs builds A and B account for their difference.
