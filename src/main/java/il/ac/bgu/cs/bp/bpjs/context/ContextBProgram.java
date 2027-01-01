@@ -50,13 +50,27 @@ public class ContextBProgram extends ResourceBProgram implements AutoCloseable {
         engine = install(this, false);
     }
 
-    /** Attaches the context layer to any b-program that has not been set up yet. */
+    /**
+     * Attaches the context layer to any b-program that has not been set up yet.
+     * <p>
+     * The context sets a storage modification strategy, which keeps b-threads from writing the store key
+     * {@value #STORE_KEY}. So a b-program that already has a strategy of its own is refused, and on a plain
+     * {@link BProgram} the strategy must not be replaced afterwards.
+     *
+     * @throws IllegalStateException if the b-program is set up, has the context already, or has a storage
+     *                               modification strategy other than BPjs's default.
+     */
     public static ContextEngine install(BProgram bprog, boolean addLibrarySources) {
         if (bprog.getGlobalScope() != null) {
             throw new IllegalStateException("The context must be installed before the b-program is set up");
         }
         if (PROXIES.containsKey(bprog)) {
             throw new IllegalStateException("The context is already installed in this b-program");
+        }
+        if (bprog.getStorageModificationStrategy() != StorageModificationStrategy.PASSTHROUGH) {
+            throw new IllegalStateException("The b-program has a StorageModificationStrategy of its own, which"
+                    + " the context would replace: the context sets one, which keeps b-threads from writing its"
+                    + " store key");
         }
         ContextEngine engine = new ContextEngine();
         ContextJsProxy proxy = new ContextJsProxy(engine);

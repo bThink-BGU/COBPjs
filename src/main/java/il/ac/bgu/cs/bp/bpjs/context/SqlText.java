@@ -246,9 +246,18 @@ final class SqlText {
         return words;
     }
 
-    /** Whether H2 continues an unquoted identifier with this character ({@code $} included). */
+    /** Whether the whole text is one unquoted word. */
+    static boolean isIdentifier(String text) {
+        return !text.isEmpty() && Character.isJavaIdentifierStart(text.codePointAt(0))
+                && text.codePoints().allMatch(SqlText::isWordPart);
+    }
+
+    /**
+     * Whether H2 continues an unquoted identifier with this character ({@code $} included). It does so also
+     * with the characters that Java ignores in identifiers, such as a soft hyphen.
+     */
     private static boolean isWordPart(int c) {
-        return Character.isJavaIdentifierPart(c) && !Character.isIdentifierIgnorable(c);
+        return Character.isJavaIdentifierPart(c);
     }
 
     /** Whether a parameter name may start with this character. */

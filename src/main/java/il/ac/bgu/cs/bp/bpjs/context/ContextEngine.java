@@ -309,6 +309,7 @@ public final class ContextEngine implements AutoCloseable {
             }
         });
     }
+
     /** Results of a defined query for an image; cached on the image. */
     QueryResult results(ContextImage image, String queryName) {
         require(image, "results", "image");
@@ -463,7 +464,8 @@ public final class ContextEngine implements AutoCloseable {
     private QueryDef query(String name) {
         QueryDef query = queries.get(name);
         if (query == null) {
-            throw new BPjsRuntimeException("There is no query '" + name + "'");
+            throw new BPjsRuntimeException("There is no query '" + name + "'. " + (queries.isEmpty()
+                    ? "No query is defined." : "The queries are: " + String.join(", ", queries.keySet())));
         }
         return query;
     }
@@ -554,6 +556,7 @@ public final class ContextEngine implements AutoCloseable {
             cause.addSuppressed(e);
         }
     }
+
     private static <T> T wrapped(String what, Supplier<T> action) {
         try {
             return action.get();
@@ -695,6 +698,7 @@ public final class ContextEngine implements AutoCloseable {
             }
         }
     }
+
     /** The image the database holds after a committed effect on before. */
     private ContextImage readChanges(ContextImage before) {
         List<TableImage> replaced = new ArrayList<>();

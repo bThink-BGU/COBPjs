@@ -4,15 +4,20 @@ import il.ac.bgu.cs.bp.bpjs.analysis.VerificationResult;
 import il.ac.bgu.cs.bp.bpjs.analysis.violations.DetectedSafetyViolation;
 import il.ac.bgu.cs.bp.bpjs.analysis.violations.Violation;
 import il.ac.bgu.cs.bp.bpjs.exceptions.BPjsRuntimeException;
+import il.ac.bgu.cs.bp.bpjs.model.BEvent;
 import il.ac.bgu.cs.bp.bpjs.model.BProgram;
 import il.ac.bgu.cs.bp.bpjs.model.BProgramSyncSnapshot;
 import il.ac.bgu.cs.bp.bpjs.model.BThreadSyncSnapshot;
 import il.ac.bgu.cs.bp.bpjs.model.FailedAssertionViolation;
+import il.ac.bgu.cs.bp.bpjs.model.StorageConsolidationResult;
 import il.ac.bgu.cs.bp.bpjs.model.StorageModificationStrategy;
+import il.ac.bgu.cs.bp.bpjs.model.StringBProgram;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 import static il.ac.bgu.cs.bp.bpjs.context.TestSupport.program;
@@ -910,6 +915,93 @@ class EffectsAndReadsTest {
 
     private static String jsString(String text) {
         return "'" + text.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n") + "'";
+    }
+
+    @Test
+    void parametersAreReadFromJavaMaps() {
+        BProgram bprog = program(DAL,
+                "ctx.effect('set', `UPDATE room SET occupied = TRUE WHERE id = :room OR id = :other.room`)",
+                "ctx.effect('again', function (db, e) {",
+                "  db.exec('UPDATE room SET occupied = FALSE WHERE id = :room OR id = :other.room', e.data)",
+                "})",
+                bthread("bt",
+                        "sync({waitFor: Event('never')})"));
+        bprog.enqueueExternalEvent(new BEvent("set", Map.of("room", "r1", "other", Map.of("room", "r2"))));
+        bprog.enqueueExternalEvent(new BEvent("again", Map.of("room", "r1", "other", Map.of("room", "r2"))));
+        TestSupport.SnapshotRecorder recorder = bprog.setEventSelectionStrategy(new TestSupport.SnapshotRecorder());
+
+        assertEquals(List.of("set", "again"), run(bprog));
+
+        ContextEngine engine = ContextBProgram.engineOf(bprog);
+        List<Long> occupied = recorder.snapshots().stream()
+                .map(s -> (ContextImage) s.getDataStore().get(ContextBProgram.STORE_KEY))
+                .map(image -> (long) engine.select(image, "SELECT * FROM room WHERE occupied", ParamSource.NONE)
+                        .rows().size())
+                .collect(Collectors.toList());
+        assertEquals(List.of(0L, 2L), occupied.subList(0, 2));
+    }
+
+    @Test
+    void aMissingKeyOfAJavaMapIsAMissingParameter() {
+        BProgram bprog = program(DAL, "ctx.effect('set', `UPDATE room SET occupied = TRUE WHERE id = :room`)",
+                bthread("bt", "sync({waitFor: Event('never')})"));
+        bprog.enqueueExternalEvent(new BEvent("set", Map.of("n", 5)));
+
+        Exception error = runToError(bprog);
+
+        assertTrue(error.getMessage().contains("No value was given for the parameter :room"), error.getMessage());
+    }
+
+    @Test
+    void anUnknownQueryNameSaysWhichQueriesThereAre() {
+        String defined = "ctx.query('All', 'SELECT * FROM room')";
+        for (String read : new String[]{"ctx.runQuery('Typo')", "ctx.runQuery('Typo', {a: 1})"}) {
+            String message = violationOf(defined, bthread("bt", read));
+
+            assertTrue(message.contains("There is no query 'Typo'. The queries are: Occupied, All"), message);
+        }
+        String inEffect = violationOf(defined,
+                "ctx.effect('look', function () { try { ctx.runQuery('Typo') } catch (e) { } })",
+                bthread("bt", "sync({request: Event('look')})"));
+        assertTrue(inEffect.contains("There is no query 'Typo'"), inEffect);
+    }
+
+    @Test
+    void installRefusesABProgramWithAStorageStrategyOfItsOwn() {
+        BProgram bprog = new StringBProgram("");
+        StorageModificationStrategy own = new StorageModificationStrategy() {
+            @Override
+            public StorageConsolidationResult.Success incomingModifications(
+                    StorageConsolidationResult.Success modifications, BProgramSyncSnapshot bpss,
+                    Set<BThreadSyncSnapshot> nextRoundBThreads) {
+                return modifications;
+            }
+
+            @Override
+            public StorageConsolidationResult resolve(StorageConsolidationResult.Conflict conflict,
+                    BProgramSyncSnapshot bpss, Set<BThreadSyncSnapshot> nextRoundBThreads) {
+                return conflict;
+            }
+        };
+        bprog.setStorageModificationStrategy(own);
+
+        IllegalStateException e = assertThrows(IllegalStateException.class,
+                () -> ContextBProgram.install(bprog, true));
+
+        assertTrue(e.getMessage().contains("StorageModificationStrategy"), e.getMessage());
+        assertSame(own, bprog.getStorageModificationStrategy());
+        assertFalse(bprog.getSyncSnapshotHook().isPresent());
+    }
+
+    @Test
+    void aBoundQueryNamingATableWithAnIgnorableCharacterIsReRun() {
+        // H2 reads the soft hyphen as part of the name, so this is a second table, not "item"
+        assertEquals(List.of("add", "added 1"), run(program(
+                "ctx.schema(`CREATE TABLE it\u00adem(id INT PRIMARY KEY)`)",
+                "ctx.query('Items', `SELECT * FROM it\u00adem`)",
+                "ctx.effect('add', `INSERT INTO it\u00adem VALUES (1)`)",
+                "ctx.bthread('item', 'Items', function (item) { sync({request: Event('added ' + item.id)}) })",
+                bthread("bt", "sync({request: Event('add')})"))));
     }
 
     @Test

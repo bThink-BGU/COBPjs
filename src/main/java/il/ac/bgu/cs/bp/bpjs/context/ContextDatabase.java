@@ -125,7 +125,8 @@ final class ContextDatabase implements AutoCloseable {
 
     /**
      * The columns of the query's result. Columns of views, subqueries and common table expressions
-     * have no source table.
+     * have no source table, with one exception: H2 reports a subquery or common table expression that goes
+     * by the name of a base table, as in {@code FROM (SELECT ...) AS room}, as that table.
      */
     List<ResultColumn> describe(String selectSql) {
         checkOpen();
@@ -282,7 +283,8 @@ final class ContextDatabase implements AutoCloseable {
     /**
      * Makes the database content equal to target. Tables whose TableImage is the same object as in
      * loaded, which must describe what the database holds, are skipped. loaded may be null (reload
-     * everything). Commits, and leaves nothing dirty. On failure the content is not changed.
+     * everything). Commits, and leaves nothing dirty. The caller's pending changes are committed even if the
+     * load fails; on failure the content is otherwise not changed.
      */
     void load(ContextImage target, ContextImage loaded) {
         checkOpen();

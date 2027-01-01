@@ -319,6 +319,8 @@ try (ContextEngine engine = ContextBProgram.install(bprog, true)) {
 }
 ````
 
+`install` refuses a b-program that already has a storage modification strategy of its own. On a plain `BProgram`, do not replace the strategy afterwards either: the one the context sets keeps b-threads from writing the store key `COBP.context`.
+
 `DebugableContextBProgram` does not add the libraries itself, so that a debugger can stop in your copies of them:
 
 ````java

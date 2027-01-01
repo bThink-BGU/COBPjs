@@ -64,6 +64,12 @@ class SqlTextTest {
     }
 
     @Test
+    void keepsIdentifierIgnorableCharactersInsideWordsAsH2Does() {
+        assertEquals(Set.of("select", "from", "ro\u00adom", "pie\u200bce"),
+                SqlText.identifiers("SELECT FROM ro\u00adom, pie\u200bce"));
+    }
+
+    @Test
     void detectsOrderBy() {
         assertTrue(SqlText.hasOrderBy("select * from t order  by a"));
         assertTrue(SqlText.hasOrderBy("select * from t ORDER /* c */\n BY a"));

@@ -7,6 +7,7 @@ import org.mozilla.javascript.NativeObject;
 import org.mozilla.javascript.ScriptRuntime;
 import org.mozilla.javascript.Scriptable;
 import org.mozilla.javascript.ScriptableObject;
+import org.mozilla.javascript.Wrapper;
 
 import java.util.AbstractList;
 import java.util.HashSet;
@@ -90,14 +91,16 @@ public final class ContextJsProxy {
             throw new BPjsRuntimeException("ctx.runQuery: named queries take no parameters, but some were given"
                     + " for query '" + nameOrSql + "'");
         }
+        // a single word is meant as the name of a query, also if there is none of that name
+        boolean named = engine.isQuery(nameOrSql) || SqlText.isIdentifier(nameOrSql);
         ContextEngine.EffectSession session = ContextAccess.currentEffectSession();
         if (session != null) {
-            return jsRows(engine.isQuery(nameOrSql)
+            return jsRows(named
                     ? session.named(nameOrSql)
                     : session.query(nameOrSql, params(jsParamsOrNull)));
         }
         ContextImage image = engine.adopt(ContextAccess.currentImage());
-        if (engine.isQuery(nameOrSql)) {
+        if (named) {
             QueryResult result = engine.results(image, nameOrSql);
             return jsRows(result.columns(), result.rowsInQueryOrder());
         }
@@ -106,16 +109,14 @@ public final class ContextJsProxy {
 
     /**
      * The parameters given by a JS value: the properties of an object, where a dotted path goes through
-     * nested objects, and any other value as the parameter {@code data}.
+     * nested objects, the entries of a Java map likewise, and any other value as the parameter {@code data}.
      */
     static ParamSource params(Object value) {
         return path -> {
             Object current = value;
-            if (value instanceof Scriptable) {
+            if (value instanceof Scriptable || value instanceof Map) {
                 for (String property : path.split("\\.")) {
-                    current = current instanceof Scriptable
-                            ? ScriptableObject.getProperty((Scriptable) current, property)
-                            : Scriptable.NOT_FOUND;
+                    current = property(current, property);
                 }
             } else if (value == null || !path.equals("data")) {
                 current = Scriptable.NOT_FOUND;
@@ -125,6 +126,18 @@ public final class ContextJsProxy {
             }
             return SqlValues.fromJs(current);
         };
+    }
+
+    private static Object property(Object object, String name) {
+        // a map that JS code was given is wrapped
+        Object unwrapped = object instanceof Wrapper ? ((Wrapper) object).unwrap() : object;
+        if (unwrapped instanceof Map) {
+            Map<?, ?> map = (Map<?, ?>) unwrapped;
+            return map.containsKey(name) ? map.get(name) : Scriptable.NOT_FOUND;
+        }
+        return object instanceof Scriptable
+                ? ScriptableObject.getProperty((Scriptable) object, name)
+                : Scriptable.NOT_FOUND;
     }
 
     /** A JS array of the rows of a read, whose labels must differ, or a row could not hold all its values. */
