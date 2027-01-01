@@ -144,7 +144,7 @@ public class ContextBProgram extends ResourceBProgram implements AutoCloseable {
         }
         if (strategy instanceof ContextStorageStrategy) {
             throw new IllegalStateException("The StorageModificationStrategy is the one of another b-program,"
-                    + " and would apply the effects to that b-program's context");
+                    + " and would apply the effects with that b-program's context engine");
         }
         throw new UnsupportedOperationException(
                 "Cannot change the StorageModificationStrategy of a contextual b-program");

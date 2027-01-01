@@ -916,7 +916,7 @@ class EffectsAndReadsTest {
      * earlier event left it refused.
      */
     @Test
-    void bpStoreIsRefusedOnlyWhileTheEffectRuns() {
+    void theRefusalOfBpStoreDoesNotOutlastTheEffect() {
         assertEquals(List.of("go", "stop"), runWithDal(
                 "ctx.effect('go', function (db) { db.exec('UPDATE room SET occupied = TRUE') })",
                 bthread("interrupted",
