@@ -62,11 +62,11 @@ jobs:
           commitish: ${{ steps.vars.outputs.sha_short }}
           
       # From here: create uber-jar and upload as an asset to the release.
-      - name: Set up JDK 11
-        uses: actions/setup-java@v2
+      - name: Set up JDK 25
+        uses: actions/setup-java@v6
         with:
-          java-version: '11'
-          distribution: 'adopt'
+          java-version: '25'
+          distribution: 'temurin'
       - name: Build with Maven
         run: |
           mvn package -P"uber-jar"
