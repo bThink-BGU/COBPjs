@@ -45,6 +45,7 @@ The context is kept in the program's store, under the key `COBP.context`, which 
 ## Determinism
 
 * Effects must be deterministic: no clock, no random numbers, in JS or in SQL.
+* Definitions should be deterministic too: after a failed `ctx.schema` call the earlier definitions are run again to restore the database, and SQL such as `RAND()`, `CURRENT_TIMESTAMP` or `CSVREAD` can then give other rows than the first time.
 * Rows that an `ORDER BY` leaves tied can come in another order during a function effect than after it (see [order of results](reference/sql-rules.md#order-of-results)).
 * SQL written to get past the checks on SQL text makes a program no longer verified soundly (see [what the checks are for](reference/sql-rules.md#what-the-checks-are-for)).
 

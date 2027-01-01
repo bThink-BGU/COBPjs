@@ -60,7 +60,7 @@ ctx.query('Roommates', `
 ## Effects
 
 * Effects, `ctx.exec` and `db.exec` accept only `INSERT`, `UPDATE`, `DELETE` and `MERGE` (not `TRUNCATE`).
-* One effect is one transaction. If a statement fails or the function throws, the context is unchanged.
+* One effect is one transaction. If an SQL statement of an SQL effect fails, or a function effect throws an error that it does not catch, the context is unchanged. Inside a function effect, a call that throws leaves the context as it was before the call, so a caught error has no further effect.
 * Effects must be deterministic: no clock, no random numbers, in JS or in SQL.
 
 ## Rejected

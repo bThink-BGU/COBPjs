@@ -14,6 +14,7 @@ The checks on SQL text exist to catch mistakes: a statement that would keep stat
 
 * `bp.store` is not available inside an effect. The store key `COBP.context` is reserved.
 * `ctx.runQuery` cannot be called while an SQL effect is applied, for example from a getter in the event data. Use a function effect to read.
+* A `bp.ASSERT` that fails inside a `try` block whose `catch` swallows the error is not reported, in an effect as in a b-thread; do not wrap assertions in `try / catch`.
 
 ## Names, rows and numbers
 
