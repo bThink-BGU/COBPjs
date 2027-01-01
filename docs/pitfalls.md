@@ -16,6 +16,10 @@ The checks on SQL text exist to catch mistakes: a statement that would keep stat
 * `ctx.runQuery` cannot be called while an SQL effect is applied, for example from a getter in the event data. Use a function effect to read.
 * A `bp.ASSERT` that fails inside a `try` block whose `catch` swallows the error is not reported, in an effect as in a b-thread; do not wrap assertions in `try / catch`.
 
+## The program store
+
+A b-thread's own `bp.store` keys live next to the context and never affect it. Writing `COBP.context` from a b-thread is an error, reported after the next event is selected (verification reports it as soon as it reaches the state); if no event is selected after the write, a run drops it without any report, and only verification finds it. Code that writes every key, such as a loop over `bp.store.keys()` that removes the entries or puts them back unchanged, writes `COBP.context` too, and is refused.
+
 ## Names, rows and numbers
 
 * Do not start the name of your own b-threads with `Live copy: `. Live copies are named `Live copy: <name> [<identity>]` and are ended by name.
