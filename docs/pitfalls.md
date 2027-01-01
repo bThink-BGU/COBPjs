@@ -18,7 +18,7 @@ The checks on SQL text exist to catch mistakes: a statement that would keep stat
 
 ## The program store
 
-A b-thread's own `bp.store` keys live next to the context and never affect it. Writing `COBP.context` from a b-thread is an error, reported when the next event is selected (verification: when the state is reached). Reading the context fails at once if the key was removed or holds no context. If no read fails and no event follows, a run drops the write silently. Code that writes every key, such as a loop over `bp.store.keys()` that removes the entries or puts them back unchanged, writes `COBP.context` too, and is refused.
+A b-thread's own `bp.store` keys live next to the context and never affect it. Writing `COBP.context` from a b-thread is an error, reported at the next synchronization, before another event is selected; a read of the context fails at once if the key was removed or holds no context. Code that writes every key, such as a loop over `bp.store.keys()` that removes the entries or puts them back unchanged, writes `COBP.context` too, and is refused. In interrupt handlers and event-set predicates, `bp.store` is not the program's current store, and what they write there is dropped without an error.
 
 ## Names, rows and numbers
 
