@@ -196,6 +196,7 @@ class EffectsAndReadsTest {
     /** The initial image is the only one, and the database still gives its content. */
     private static void assertContextUnchanged(BProgram bprog) {
         ContextEngine engine = ContextBProgram.engineOf(bprog);
+        assertEquals(1, engine.imageCount());
         assertThrows(IllegalStateException.class, () -> engine.byId(1));
         assertEquals(0, engine.select(engine.start(), "SELECT * FROM room WHERE occupied", ParamSource.NONE)
                 .rows().size());

@@ -393,6 +393,11 @@ public final class ContextEngine implements AutoCloseable {
         return reference == null ? null : reference.get();
     }
 
+    /** The number of distinct images the engine holds, weakly or not. */
+    int imageCount() {
+        return locked(canonicals::size);
+    }
+
     UUID identity() {
         return identity;
     }
