@@ -19,6 +19,7 @@ import static il.ac.bgu.cs.bp.bpjs.context.TestSupport.program;
 import static il.ac.bgu.cs.bp.bpjs.context.TestSupport.run;
 import static il.ac.bgu.cs.bp.bpjs.context.TestSupport.runToError;
 import static il.ac.bgu.cs.bp.bpjs.context.TestSupport.verify;
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -242,34 +243,62 @@ public class CatchableErrorsTest {
         }
     }
 
-    /** Values whose conversion, which the call itself makes, changes the context. */
+    /**
+     * A JS value whose conversion to a string, which a call of db or a read of ctx makes, counts itself in ran,
+     * runs the given statement and gives the given text. With a string's tag it passes for a string.
+     */
+    private static String converting(String statement, String text, boolean string) {
+        return "(function () {\n"
+                + "  const o = " + (string ? "Object.create(String.prototype)" : "function () {}") + "\n"
+                + (string ? "  o[Symbol.toStringTag] = 'String'\n" : "")
+                + "  o.toString = function () { ran++; db.exec(\"" + statement + "\"); return \"" + text + "\" }\n"
+                + "  return o\n"
+                + "})()";
+    }
+
+    /** An effect that makes the call and asserts that the argument's code ran and whether the call threw. */
+    private static String effectMaking(String call, boolean throwing) {
+        return String.join("\n",
+                "ctx.effect('go', function (db) {",
+                "  let ran = 0",
+                "  let thrown = 'nothing'",
+                "  try { " + call + " } catch (e) { thrown = String(e.message || e) }",
+                "  bp.ASSERT(ran > 0, 'the argument was not converted: ' + thrown)",
+                "  bp.ASSERT((thrown !== 'nothing') === " + throwing + ", thrown)",
+                "})");
+    }
+
     @Test
     void whatReadingAnArgumentDidIsUndoneWithTheFailedCall() {
-        String deleting = "function () { db.exec('DELETE FROM item'); return 'x' }";
-        String notAString = "Object.assign(function () {}, {toString: " + deleting + "})";
-        String badString = "Object.assign(new String('x'), {toString: " + deleting + "})";
+        String delete = "DELETE FROM item";
+        String notAString = converting(delete, "x", false);
+        // passes for a string, so the call goes on to fail in the database or on the query name
+        String badSql = converting(delete, "SELECT * FROM nosuch", true);
         String[] calls = {
                 "db.exec(" + notAString + ")",
                 "db.query(" + notAString + ")",
                 "ctx.runQuery(" + notAString + ")",
-                "db.exec(" + badString + ")",
-                "db.query(" + badString + ")",
-                "ctx.runQuery(" + badString + ")",
+                "db.exec(" + badSql + ")",
+                "db.query(" + badSql + ")",
+                "ctx.runQuery(" + badSql + ")",
                 "db.exec('DELETE FROM item', " + notAString + ")",
                 "db.query('SELECT * FROM item', " + notAString + ")",
                 "ctx.runQuery('SELECT * FROM item', " + notAString + ")"};
-        for (String call : calls) {
-            String effect = String.join("\n",
-                    "ctx.effect('go', function (db) {",
-                    "  let caught = false",
-                    "  try { " + call + " } catch (e) { caught = true }",
-                    "  bp.ASSERT(caught, 'nothing was thrown')",
-                    "})");
-
-            assertEquals(List.of("go", "item 1"), run(program(DAL, effect, REPORT)), call);
-        }
+        assertAll(Arrays.stream(calls).map(call -> () -> assertEquals(List.of("go", "item 1"),
+                run(program(DAL, effectMaking(call, true), REPORT)), call)));
     }
 
+    @Test
+    void aSuccessfulCallKeepsWhatReadingItsArgumentDid() {
+        String insert = "INSERT INTO item VALUES (2, 'b')";
+        String select = converting(insert, "SELECT * FROM item", true);
+        String[] calls = {
+                "db.exec(" + converting(insert, "UPDATE item SET name = 'z'", true) + ")",
+                "db.query(" + select + ")",
+                "ctx.runQuery(" + select + ")"};
+        assertAll(Arrays.stream(calls).map(call -> () -> assertEquals(List.of("go", "item 1", "item 2"),
+                run(program(DAL, effectMaking(call, false), REPORT)), call)));
+    }
     /** Takes a few seconds at most; with a cost that grows with the square of the number of calls, many times more. */
     @Test
     void manyCaughtFailuresInOneEffectTakeTimeInProportion() {
