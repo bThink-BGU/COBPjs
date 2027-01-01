@@ -138,7 +138,7 @@ Definitions are allowed only at the top level of the program, not in a b-thread 
 
 | Call | Meaning |
 |------|---------|
-| `ctx.schema(sql)` | Define tables and views. Only `CREATE` and `ALTER` statements. |
+| `ctx.schema(sql)` | Define tables and views. Only these statements: `CREATE TABLE` (also `CACHED` or `MEMORY`), `CREATE INDEX` (also `UNIQUE`, `HASH`, `SPATIAL`), `CREATE VIEW` (also `OR REPLACE`, `FORCE`), `ALTER TABLE`, `ALTER INDEX` and `ALTER VIEW`. |
 | `ctx.populate(table, rows)` | Insert initial rows; each row is an object keyed by column name. |
 | `ctx.exec(sql, params)` | Change the initial data. |
 | `ctx.query(name, sql)` | Define a named query. |

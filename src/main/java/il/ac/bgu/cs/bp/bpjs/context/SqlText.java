@@ -7,6 +7,7 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * Pure functions over SQL text, reading it as H2 does: string literals ({@code '...'} and
@@ -35,6 +36,20 @@ final class SqlText {
 
     private static final Pattern DELTA_TABLE = Pattern.compile(
             "(?<!\\p{javaJavaIdentifierPart})(final|new|old)" + SPACE + "+table" + SPACE + "*\\(", Pattern.CASE_INSENSITIVE);
+
+    /** The leading words of the statements that may define a schema. */
+    private static final Pattern SCHEMA_STATEMENT = Pattern.compile("(CREATE ((CACHED|MEMORY) )?TABLE"
+            + "|CREATE (UNIQUE )?((HASH|SPATIAL) )?INDEX|CREATE (OR REPLACE )?(FORCE )?VIEW"
+            + "|ALTER (TABLE|INDEX|VIEW))( .*)?");
+
+    /** The leading words of statements that the database rejects itself, with a message that says more. */
+    private static final Pattern REJECTED_BY_THE_DATABASE = Pattern.compile("CREATE (OR REPLACE )?(FORCE )?"
+            + "(SEQUENCE|TRIGGER|SYNONYM|ALIAS"
+            + "|((CACHED|MEMORY) )?(((GLOBAL|LOCAL) )?(TEMPORARY|TEMP) (LINKED )?|LINKED )TABLE)( .*)?");
+
+    /** Words that may come before the word that names what a statement creates. */
+    private static final Set<String> MODIFIERS = Set.of("OR", "REPLACE", "FORCE", "CACHED", "MEMORY", "GLOBAL",
+            "LOCAL", "TEMPORARY", "TEMP", "LINKED", "UNIQUE", "HASH", "SPATIAL");
 
     private SqlText() {
     }
@@ -161,6 +176,28 @@ final class SqlText {
     static String firstKeyword(String statement) {
         List<String> words = codeWords(statement);
         return words.isEmpty() ? "" : words.get(0).toUpperCase(Locale.ROOT);
+    }
+
+    /**
+     * Returns the kind of a CREATE or ALTER statement that may not define a schema, such as
+     * {@code CREATE DOMAIN}; or null if the statement is of an allowed kind, or of one that the database rejects
+     * for a reason of its own.
+     */
+    static String disallowedSchemaKind(String statement) {
+        List<String> words = codeWords(statement).stream()
+                .map(word -> word.toUpperCase(Locale.ROOT))
+                .collect(Collectors.toList());
+        String leading = String.join(" ", words);
+        if (SCHEMA_STATEMENT.matcher(leading).matches() || REJECTED_BY_THE_DATABASE.matcher(leading).matches()) {
+            return null;
+        }
+        int object = 1;
+        while (object < words.size() - 1 && MODIFIERS.contains(words.get(object))) {
+            object++;
+        }
+        // a materialized view is not a view
+        int end = Math.min(words.size(), words.indexOf("MATERIALIZED") == object ? object + 2 : object + 1);
+        return words.get(0) + (words.size() > 1 ? " " + String.join(" ", words.subList(object, end)) : "");
     }
 
     /** All identifier tokens (keywords included, quoted identifiers included), in lower case. */

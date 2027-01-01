@@ -181,6 +181,66 @@ class ContextEngineTest {
     }
 
     @Test
+    void schemaRejectsTheOtherKindsOfStatement() {
+        String allowed = "CREATE TABLE, CREATE INDEX, CREATE VIEW, ALTER TABLE, ALTER INDEX and ALTER VIEW";
+        String[][] cases = {
+                {"CREATE DOMAIN d AS INT", "CREATE DOMAIN"},
+                {"CREATE CONSTANT c VALUE 1", "CREATE CONSTANT"},
+                {"CREATE SCHEMA s", "CREATE SCHEMA"},
+                {"CREATE ROLE r", "CREATE ROLE"},
+                {"CREATE USER u PASSWORD 'x'", "CREATE USER"},
+                {"CREATE AGGREGATE a FOR 'x.Y'", "CREATE AGGREGATE"},
+                {"CREATE OR REPLACE FORCE DOMAIN d AS INT", "CREATE DOMAIN"},
+                {"CREATE /* c */ DOMAIN d AS INT", "CREATE DOMAIN"},
+                {"/* CREATE TABLE */ CREATE -- TABLE\n DOMAIN d AS INT", "CREATE DOMAIN"},
+                {"CREATE/**/DOMAIN d AS INT", "CREATE DOMAIN"},
+                {"CREATE MATERIALIZED VIEW m AS SELECT * FROM piece", "CREATE MATERIALIZED VIEW"},
+                {"ALTER SEQUENCE s RESTART WITH 5", "ALTER SEQUENCE"},
+                {"ALTER USER u RENAME TO v", "ALTER USER"}};
+        for (String[] c : cases) {
+            try (ContextEngine other = new ContextEngine()) {
+                rejected(() -> other.schema(c[0]), "'" + c[1] + "' is not allowed in ctx.schema", allowed);
+                rejected(other::start, "ctx.schema");
+            }
+        }
+    }
+
+    @Test
+    void schemaAcceptsEveryAllowedKindOfStatement() {
+        engine.schema("CREATE CACHED TABLE c(id INT PRIMARY KEY, v INT)");
+        engine.schema("CREATE MEMORY TABLE m(id INT PRIMARY KEY)");
+        engine.schema("CREATE TABLE IF NOT EXISTS t(id INT PRIMARY KEY, v INT);"
+                + "CREATE CACHED TABLE IF NOT EXISTS c(id INT PRIMARY KEY)");
+        engine.schema("CREATE INDEX i1 ON t(v); CREATE UNIQUE INDEX i2 ON c(v); CREATE HASH INDEX i3 ON t(v);"
+                + "CREATE UNIQUE HASH INDEX i4 ON c(v); CREATE INDEX IF NOT EXISTS i1 ON t(v)");
+        engine.schema("CREATE VIEW v1 AS SELECT * FROM t; CREATE OR REPLACE VIEW v1 AS SELECT id FROM t;"
+                + "CREATE FORCE VIEW v2 AS SELECT * FROM t; CREATE OR REPLACE FORCE VIEW v2 AS SELECT id FROM t");
+        engine.schema("ALTER TABLE t ADD COLUMN w INT; ALTER INDEX i1 RENAME TO i5; ALTER VIEW v1 RECOMPILE");
+        engine.schema("/* c */ create -- c\n /* c */ table low(id int primary key)");
+        engine.start();
+    }
+
+    @Test
+    void schemaKeepsTheMessageOfAStatementThatIsRejectedForItsOwnReason() {
+        String[][] cases = {
+                {"CREATE SEQUENCE s", "'s' is a sequence"},
+                {"CREATE ALIAS f FOR 'java.lang.Math.abs(long)'", "'f' is a user-defined function"},
+                {"CREATE FORCE ALIAS f FOR 'java.lang.Math.abs(long)'", "'f' is a user-defined function"},
+                {"CREATE SYNONYM p2 FOR piece", "'p2' is a synonym"},
+                {"CREATE TEMPORARY TABLE x(id INT PRIMARY KEY)", "temporary tables"},
+                {"CREATE LOCAL TEMPORARY TABLE x(id INT PRIMARY KEY)", "temporary tables"},
+                {"CREATE MEMORY GLOBAL TEMPORARY TABLE x(id INT PRIMARY KEY)", "temporary tables"},
+                {"CREATE TRIGGER audit BEFORE INSERT ON piece FOR EACH ROW CALL '"
+                        + ContextDatabaseTest.NoTrigger.class.getName() + "'", "'audit' is a trigger"}};
+        for (String[] c : cases) {
+            try (ContextEngine other = new ContextEngine()) {
+                other.schema("CREATE TABLE piece(id VARCHAR PRIMARY KEY)");
+                rejected(() -> other.schema(c[0]), c[1]);
+            }
+        }
+    }
+
+    @Test
     void aFailedDefinitionStopsTheStart() {
         rejected(() -> engine.schema("CREATE SYNONYM p2 FOR piece"), "p2");
         rejected(() -> engine.defineCbt("x", "NoSuchQuery", true), "NoSuchQuery");

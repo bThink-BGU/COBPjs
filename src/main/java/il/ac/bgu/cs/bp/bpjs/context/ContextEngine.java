@@ -129,7 +129,7 @@ public final class ContextEngine implements AutoCloseable {
 
     // --- definitions
 
-    /** Runs CREATE and ALTER statements. */
+    /** Runs CREATE and ALTER statements that define tables, indexes and views. */
     public void schema(String sql) {
         define("ctx.schema", () -> {
             require(sql, "ctx.schema", "sql");
@@ -139,6 +139,12 @@ public final class ContextEngine implements AutoCloseable {
                 if (!SCHEMA_KEYWORDS.contains(keyword)) {
                     throw new BPjsRuntimeException("'" + keyword + "' is not allowed in ctx.schema:"
                             + " only CREATE and ALTER statements define a schema");
+                }
+                String kind = SqlText.disallowedSchemaKind(statement);
+                if (kind != null) {
+                    throw new BPjsRuntimeException("'" + kind + "' is not allowed in ctx.schema: only CREATE TABLE,"
+                            + " CREATE INDEX, CREATE VIEW, ALTER TABLE, ALTER INDEX and ALTER VIEW statements"
+                            + " are");
                 }
             }
             db.executeDdl(sql);
