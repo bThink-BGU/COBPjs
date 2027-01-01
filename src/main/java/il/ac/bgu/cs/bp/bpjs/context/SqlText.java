@@ -30,8 +30,11 @@ final class SqlText {
         }
     }
 
+    /** What H2 reads as a space: U+001C to U+001F too, which neither {@code \s} nor {@code \p{Z}} covers. */
+    private static final String SPACE = "[\\s\\p{Z}\\x1C-\\x1F]";
+
     private static final Pattern DELTA_TABLE = Pattern.compile(
-            "(?<!\\p{javaJavaIdentifierPart})(final|new|old)[\\s\\p{Z}]+table[\\s\\p{Z}]*\\(", Pattern.CASE_INSENSITIVE);
+            "(?<!\\p{javaJavaIdentifierPart})(final|new|old)" + SPACE + "+table" + SPACE + "*\\(", Pattern.CASE_INSENSITIVE);
 
     private SqlText() {
     }

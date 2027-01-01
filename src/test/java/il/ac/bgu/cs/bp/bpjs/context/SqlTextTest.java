@@ -92,6 +92,19 @@ class SqlTextTest {
     }
 
     @Test
+    void readsTheControlCharactersThatH2TreatsAsSpaceBeforeADeltaTable() {
+        for (char space = '\u001c'; space <= '\u001f'; space++) {
+            String code = "U+" + Integer.toHexString(space);
+            assertEquals("FINAL TABLE", SqlText.stateOutsideContext(
+                    "SELECT n FROM FINAL" + space + "TABLE(UPDATE t SET n=77)"), code);
+            assertEquals("NEW TABLE", SqlText.stateOutsideContext(
+                    "SELECT n FROM NEW" + space + "TABLE(UPDATE t SET n=77)"), code);
+            assertEquals("OLD TABLE", SqlText.stateOutsideContext(
+                    "SELECT n FROM OLD TABLE" + space + "(DELETE FROM t)"), code);
+        }
+    }
+
+    @Test
     void detectsOrderBy() {
         assertTrue(SqlText.hasOrderBy("select * from t order  by a"));
         assertTrue(SqlText.hasOrderBy("select * from t ORDER /* c */\n BY a"));
