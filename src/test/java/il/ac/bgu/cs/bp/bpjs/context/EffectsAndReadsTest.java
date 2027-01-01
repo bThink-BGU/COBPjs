@@ -668,6 +668,23 @@ class EffectsAndReadsTest {
 
         assertTrue(message.contains("a call to ctx.bthread failed: ctx.bthread"), message);
     }
+    @Test
+    void aStartFailureCarriesTheMessageOfWhatAnArgumentThrew() {
+        String bthread = "ctx.bthread('c', 'Occupied', function () {}, {get endWithContext() { %s }})";
+        String[][] thrown = {
+                {"throw new Error('no option')", "the call threw an error: no option"},
+                {"throw 'plain text'", "the call threw an error: plain text"},
+                {"null.x", "the call threw an error: Cannot read property"},
+                // reading the message would run code again, or there is none
+                {"throw {get message() { throw new Error('again') }}", "ctx.bthread: the call threw an error"},
+                {"throw 5", "ctx.bthread: the call threw an error"}};
+        for (String[] c : thrown) {
+            String message = startFailure("try { " + String.format(bthread, c[0]) + " } catch (e) { }");
+
+            assertTrue(message.contains(c[1]), c[0] + ": " + message);
+        }
+    }
+
     /** The misuse is a violation when verified, and reaches the listener's error when run. */
     private static void assertMisuseIsAViolation(String misuse, String messagePart) {
         TestSupport.Outcomes outcomes = runAndVerify(DAL, bthread("bt",

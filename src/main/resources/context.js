@@ -67,6 +67,29 @@ const ctx = (function () {
         }
     }
 
+    /** The message of a thrown value, if it can be had without running code of the program; else null. */
+    function messageOf(thrown) {
+        if (typeof thrown === 'string') {
+            return thrown
+        }
+        try {
+            const message = Object.getOwnPropertyDescriptor(thrown, 'message')
+            return message && typeof message.value === 'string' ? message.value : null
+        } catch (e) {
+            return null // not an object
+        }
+    }
+
+    /** Reads an argument of a definition, which can run code of the program; reject gets what that threw. */
+    function reading(reject, read) {
+        try {
+            return read()
+        } catch (e) {
+            const message = messageOf(e)
+            reject('the call threw an error' + (message ? ': ' + message : ''))
+        }
+    }
+
     /**
      * Makes a call of db or a read of ctx. Inside a function effect, one that throws fails the effect, whatever
      * it threw and whether or not the function catches it.
@@ -90,7 +113,9 @@ const ctx = (function () {
             const message = 'the first argument must be a string, not ' + describe(value)
             reject ? reject(message) : fail(call + ': ' + message)
         }
-        return String(value)
+        return reject ? reading(reject, function () {
+            return String(value)
+        }) : String(value)
     }
 
     function params(call, value, reject) {
@@ -198,7 +223,7 @@ const ctx = (function () {
                 if (!isString(sql)) {
                     reject('the query must be an SQL string')
                 }
-                ctx_proxy.defineQuery(queryName, String(sql))
+                ctx_proxy.defineQuery(queryName, string('ctx.query', sql, reject))
             })
         },
         /** Defines what selecting an event does to the context: SQL, or a function (db, event). */
@@ -206,7 +231,7 @@ const ctx = (function () {
             definition('ctx.effect', function (reject) {
                 const name = string('ctx.effect', eventName, reject)
                 if (isString(sqlOrFunction)) {
-                    ctx_proxy.defineEffect(name, String(sqlOrFunction))
+                    ctx_proxy.defineEffect(name, string('ctx.effect', sqlOrFunction, reject))
                 } else if (typeof sqlOrFunction === 'function') {
                     ctx_proxy.defineEffect(name, null)
                     effectFunctions[name] = sqlOrFunction
@@ -234,7 +259,11 @@ const ctx = (function () {
                 if (typeof fn !== 'function') {
                     reject('the body of ' + cbtName + ' must be a function')
                 }
-                ctx_proxy.defineCbt(cbtName, String(queryName), !(options && options.endWithContext === false))
+                const query = string('ctx.bthread', queryName, reject)
+                const endWithContext = reading(reject, function () {
+                    return !(options && options.endWithContext === false)
+                })
+                ctx_proxy.defineCbt(cbtName, query, endWithContext)
                 cbtFunctions[cbtName] = fn
             })
         },
