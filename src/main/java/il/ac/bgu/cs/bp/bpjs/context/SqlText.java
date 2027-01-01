@@ -299,17 +299,15 @@ final class SqlText {
     /**
      * The first character with which the text would not be read as H2 reads it, or -1 if there is none: in code,
      * a control character that H2 skips as a space and Java takes for a part of a word (U+0000 to U+0008 and
-     * U+000E to U+001B); and a brace in code, in a {@code $$...$$} string, in a backtick-quoted name or in a block
-     * comment that has a block comment in it. H2's layer for the JDBC escape syntax, which alters the text before
-     * H2 reads it, does not read those forms reliably: it ends a block comment at the first end it finds, and
-     * takes the rest of a nested one for code. It leaves the braces of other comments, {@code '...'} literals and
-     * {@code "..."} names alone.
+     * U+000E to U+001B); and a brace in code, in a {@code $$...$$} string or in a backtick-quoted name. H2's
+     * layer for the JDBC escape syntax, which alters the text before H2 reads it, does not read those forms
+     * reliably. It leaves the braces of comments, {@code '...'} literals and {@code "..."} names alone, unless a
+     * nested block comment misleads it: see {@link #hasBraceAndNestedBlockComment}.
      */
     static int unreadableCharacter(String sql) {
         for (Segment segment : segments(sql)) {
             char opening = sql.charAt(segment.start);
-            if (segment.kind == Kind.COMMENT && !isNestedBlockComment(sql, segment)
-                    || opening == '\'' || opening == '"') {
+            if (segment.kind == Kind.COMMENT || opening == '\'' || opening == '"') {
                 continue;
             }
             for (int i = segment.start; i < segment.end; i++) {
@@ -323,9 +321,17 @@ final class SqlText {
         return -1;
     }
 
-    private static boolean isNestedBlockComment(String sql, Segment comment) {
-        return sql.startsWith("/*", comment.start)
-                && sql.substring(comment.start + 2, comment.end).contains("/*");
+    /**
+     * Whether the text has a block comment with a block comment in it, and a brace anywhere. H2's layer for the
+     * JDBC escape syntax, which runs if there is a brace, ends a block comment at the first end it finds. It
+     * takes the rest of a nested one for code, where a quote makes it take the text that follows for a literal,
+     * and so the braces of a later literal for escape syntax: H2 then gives that literal without them.
+     */
+    static boolean hasBraceAndNestedBlockComment(String sql) {
+        return (sql.indexOf('{') >= 0 || sql.indexOf('}') >= 0)
+                && segments(sql).stream().anyMatch(segment -> segment.kind == Kind.COMMENT
+                        && sql.startsWith("/*", segment.start)
+                        && sql.substring(segment.start + 2, segment.end).contains("/*"));
     }
 
     /**

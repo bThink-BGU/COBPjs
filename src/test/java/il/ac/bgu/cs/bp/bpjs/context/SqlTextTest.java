@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
@@ -223,21 +224,35 @@ class SqlTextTest {
         }
     }
 
+    private static final String SILENTLY_ALTERED = "SELECT /* was: /* old */ don't */ 'hello {name}' AS z -- it's";
+
     /** H2's layer for the JDBC escape syntax ends a block comment at its first end, so it misreads the rest. */
     @Test
-    void bracesInNestedBlockCommentsAreNotReadable() {
-        for (String sql : new String[]{"SELECT id /* /* x */ { */ FROM t", "SELECT id /* /* x */ } */ FROM t",
-                "SELECT id /* /* x */ {1 */ FROM t", "SELECT id /* {a} /* */ } */ FROM t",
-                "SELECT id /* { /* x */ */ FROM t", "SELECT id /* /* {id} */ */ FROM t"}) {
-            assertTrue(SqlText.unreadableCharacter(sql) == '{' || SqlText.unreadableCharacter(sql) == '}', sql);
-        }
-        for (String sql : new String[]{"SELECT id /* /* x */ y */ FROM t", "SELECT id /* {id} */ FROM t",
-                "SELECT id /* a */ /* } */ FROM t", "SELECT id /*/ { */ FROM t",
-                "SELECT id /* /* x */ */ FROM t -- {id}", "SELECT '/* /* */ {' FROM t"}) {
-            assertEquals(-1, SqlText.unreadableCharacter(sql), sql);
+    void h2AltersALiteralAfterANestedBlockComment() throws SQLException {
+        try (Connection connection = DriverManager.getConnection("jdbc:h2:mem:");
+                Statement statement = connection.createStatement();
+                ResultSet result = statement.executeQuery(SILENTLY_ALTERED)) {
+            assertTrue(result.next());
+            assertEquals("hello  name ", result.getString(1));
         }
     }
 
+    @Test
+    void aNestedBlockCommentAndABraceDoNotGoTogether() {
+        for (String sql : new String[]{SILENTLY_ALTERED, "SELECT /* /* */ ' */ '{id}' AS z -- '",
+                "SELECT id /* /* x */ { */ FROM t", "SELECT id /* /* x */ } */ FROM t",
+                "SELECT id /* /* x */ {1 */ FROM t", "SELECT id /* {a} /* */ } */ FROM t",
+                "SELECT id /* { /* x */ */ FROM t", "SELECT id /* /* {id} */ */ FROM t",
+                "SELECT id /* /* x */ */ FROM t -- {id}", "SELECT id /* /* x */ */ FROM t WHERE a = '{'",
+                "SELECT \"{\" /* /* x */ */ FROM t", "SELECT id /* a } */ /* /* x */ */ FROM t"}) {
+            assertTrue(SqlText.hasBraceAndNestedBlockComment(sql), sql);
+        }
+        for (String sql : new String[]{"SELECT id /* a /* b */ c */ FROM t", "SELECT id /* {id} */ FROM t",
+                "SELECT id /* a */ /* } */ FROM t", "SELECT id /*/ { */ FROM t", "SELECT id -- /* /* {",
+                "SELECT '/* /* */ {' FROM t"}) {
+            assertFalse(SqlText.hasBraceAndNestedBlockComment(sql), sql);
+        }
+    }
     /**
      * Over every short text of the characters that numbers are made of, and some longer forms, the accepted
      * numbers are exactly those that H2 reads as one number.

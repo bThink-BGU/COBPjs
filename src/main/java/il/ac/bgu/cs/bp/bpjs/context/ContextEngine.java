@@ -661,6 +661,11 @@ public final class ContextEngine implements AutoCloseable {
      * words cannot be told apart to check that. Every SQL text of a program comes through here.
      */
     private static void requireContextStateOnly(String sql) {
+        if (SqlText.hasBraceAndNestedBlockComment(sql)) {
+            throw new BPjsRuntimeException("SQL may not have a brace if it has a nested block comment, which makes"
+                    + " H2's layer for the JDBC escape syntax misread the text; remove the nesting of the comment or"
+                    + " the braces: " + sql);
+        }
         int unreadable = SqlText.unreadableCharacter(sql);
         if (unreadable >= 0) {
             String what = Character.isISOControl(unreadable)

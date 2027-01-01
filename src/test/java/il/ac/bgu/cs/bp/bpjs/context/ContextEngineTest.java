@@ -388,15 +388,39 @@ class ContextEngineTest {
         }
     }
 
-    /** Without the check, H2 answers some of these with a syntax error that does not mention the brace. */
+    /** Without the check, H2 reads the literal as {@code hello  name }, or answers with a bare syntax error. */
     @Test
-    void aBraceInANestedBlockCommentIsRejectedByName() {
+    void aBraceWithANestedBlockCommentIsRejectedEverywhere() {
+        String[] reads = {"SELECT /* was: /* old */ don't */ 'hello {name}' AS z -- it's",
+                "SELECT /* was: /* old */ don't */ '{id}' AS z -- it's",
+                "SELECT id /* /* x */ { */ FROM piece", "SELECT id /* /* x */ } */ FROM piece"};
+        String why = "nested block comment";
+        for (String sql : reads) {
+            try (ContextEngine other = new ContextEngine()) {
+                rejected(() -> other.defineQuery("q", sql), why);
+                rejected(() -> other.defineEffect("e", sql), why);
+                rejected(() -> other.exec(sql, ParamSource.NONE), why);
+                rejected(() -> other.schema("CREATE VIEW v AS " + sql), why);
+            }
+        }
+        engine.defineEffect("Js", null);
         ContextImage image = engine.start();
-        for (String sql : new String[]{"SELECT id /* /* x */ { */ FROM piece", "SELECT id /* /* x */ } */ FROM piece"}) {
-            rejected(() -> engine.select(image, sql, ParamSource.NONE), "JDBC escape syntax is not supported");
+        for (String sql : reads) {
+            rejected(() -> engine.select(image, sql, ParamSource.NONE), why);
+            rejected(() -> engine.applyEffect(image, "Js", ParamSource.NONE,
+                    session -> session.query(sql, ParamSource.NONE)), why);
+            rejected(() -> engine.applyEffect(image, "Js", ParamSource.NONE,
+                    session -> session.exec(sql, ParamSource.NONE)), why);
         }
     }
 
+    @Test
+    void aNestedBlockCommentWithoutABraceRuns() {
+        engine.schema("CREATE TABLE t1(id VARCHAR PRIMARY KEY)");
+        engine.exec("INSERT INTO t1 VALUES ('a')", ParamSource.NONE);
+        ContextImage image = engine.start();
+        assertEquals(List.of(List.of("a")), read(image, "SELECT id /* a /* b */ c */ FROM t1"));
+    }
     /** H2 leaves the braces of a comment alone. */
     @Test
     void bracesInCommentsAreAccepted() {
