@@ -436,6 +436,25 @@ class EffectsAndReadsTest {
     }
 
     @Test
+    void aWrongArgumentOfDbFailsTheEffectEvenIfCaught() {
+        String[][] calls = {
+                {"db.exec(42)", "db.exec: the first argument must be a string, not 42"},
+                {"db.query(42)", "db.query: the first argument must be a string, not 42"},
+                {"db.exec('DELETE FROM room', 5)", "db.exec: the parameters must be an object, not 5"},
+                {"db.query('SELECT * FROM room', 5)", "db.query: the parameters must be an object, not 5"},
+                {"db.exec(Object.create(null))", "db.exec: the first argument must be a string"}};
+        for (String[] call : calls) {
+            String effect = "ctx.effect('bad', function (db) {\n"
+                    + "  db.exec(\"UPDATE room SET occupied = TRUE\")\n"
+                    + "  try { " + call[0] + " } catch (e) { }\n"
+                    + "})";
+
+            assertRunFailsLeavingContextUnchanged(effect, "bad", call[1]);
+            assertViolationLeavingContextUnchanged(effect, "bad", call[1]);
+        }
+    }
+
+    @Test
     void failedAssertionInAnEffectIsAnAssertionViolation() {
         VerificationResult result = verify(program(DAL,
                 "ctx.effect('check', function () { bp.ASSERT(false, 'broken rule') })",

@@ -78,6 +78,9 @@ public final class ContextEngine implements AutoCloseable {
         Rows named(String queryName);
 
         int exec(String sql, ParamSource params);
+
+        /** A call that was rejected before it reached the session; it throws the failure. */
+        void fail(BPjsRuntimeException failure);
     }
 
     private static final class QueryDef {
@@ -692,6 +695,13 @@ public final class ContextEngine implements AutoCloseable {
                 require(sql, "db.exec", "sql");
                 require(params, "db.exec", "params");
                 return wrapped("db.exec", () -> change(sql, params));
+            });
+        }
+
+        @Override
+        public void fail(BPjsRuntimeException failure) {
+            call(() -> {
+                throw failure;
             });
         }
 

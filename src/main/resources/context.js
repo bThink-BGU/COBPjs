@@ -64,7 +64,7 @@ const ctx = (function () {
         }
     }
 
-    /** reject gets the message without the call's name; without it, the call is not a definition. */
+    /** reject gets the message without the call's name; without it, the failure is only raised. */
     function string(call, value, reject) {
         if (!isString(value)) {
             const message = 'the first argument must be a string, not ' + describe(value)
@@ -112,12 +112,21 @@ const ctx = (function () {
     }
 
     __cobp_effect__ = function (eventName, db, event) {
+        // a wrong argument is a failed call of db, which fails the effect even if the function catches it
+        function rejecting(call) {
+            return function (message) {
+                db.fail(call + ': ' + message)
+            }
+        }
+
         effectFunctions[eventName]({
             query: function (sql, p) {
-                return db.query(string('db.query', sql), params('db.query', p))
+                const reject = rejecting('db.query')
+                return db.query(string('db.query', sql, reject), params('db.query', p, reject))
             },
             exec: function (sql, p) {
-                return db.exec(string('db.exec', sql), params('db.exec', p))
+                const reject = rejecting('db.exec')
+                return db.exec(string('db.exec', sql, reject), params('db.exec', p, reject))
             }
         }, event)
     }

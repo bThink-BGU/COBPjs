@@ -29,6 +29,14 @@ public final class EffectDbProxy implements Serializable {
         return call(() -> session.exec(sql, ContextJsProxy.params(jsParamsOrNull)));
     }
 
+    /** Fails a call of db that context.js rejects, as any failed call of db does. */
+    public void fail(String message) {
+        call(() -> {
+            session.fail(new BPjsRuntimeException(message));
+            return null;
+        });
+    }
+
     /** Using db after its effect is an error of the program, like any other. */
     private <T> T call(Supplier<T> action) {
         if (session == null) {
