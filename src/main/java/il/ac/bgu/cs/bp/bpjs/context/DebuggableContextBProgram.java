@@ -11,23 +11,23 @@ import java.util.List;
  * A contextual b-program of the given resources. It does not add the libraries itself, so the resources
  * start with {@code base.js} and {@code context.js}, or with copies of them that a debugger can stop in.
  */
-public class DebugableContextBProgram extends ResourceBProgram implements AutoCloseable {
+public class DebuggableContextBProgram extends ResourceBProgram implements AutoCloseable {
 
     private final ContextEngine engine;
 
-    public DebugableContextBProgram(String aResourceName) {
+    public DebuggableContextBProgram(String aResourceName) {
         this(Collections.singletonList(aResourceName));
     }
 
-    public DebugableContextBProgram(String... resourceNames) {
+    public DebuggableContextBProgram(String... resourceNames) {
         this(List.of(resourceNames));
     }
 
-    public DebugableContextBProgram(Collection<String> someResourceNames) {
+    public DebuggableContextBProgram(Collection<String> someResourceNames) {
         this(someResourceNames, String.join("+", someResourceNames));
     }
 
-    public DebugableContextBProgram(Collection<String> someResourceNames, String aName) {
+    public DebuggableContextBProgram(Collection<String> someResourceNames, String aName) {
         super(someResourceNames, aName, null);
         engine = ContextBProgram.install(this, false);
     }

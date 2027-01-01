@@ -174,7 +174,7 @@ const ctx = (function () {
         query: function (name, sql) {
             ctx_proxy.checkDefining('ctx.query')
             if (arguments.length > 2) {
-                fail('ctx.query: there is no key option anymore. The identity of a query\'s results is the primary'
+                fail('ctx.query: there is no key option. The identity of a query\'s results is the primary'
                     + ' keys of its source tables, which it must select')
             }
             const queryName = string('ctx.query', name)

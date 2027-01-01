@@ -107,7 +107,7 @@ public class CliRunner {
                             Path inFile = Paths.get(arg);
                             println(" [READ] %s", inFile.toAbsolutePath().toString());
                             if (!Files.exists(inFile)) {
-                                println("File %s does not exit", inFile.toAbsolutePath().toString());
+                                println("File %s does not exist", inFile.toAbsolutePath().toString());
                                 System.exit(-2);
                             }
                             try (InputStream in = Files.newInputStream(inFile)) {
@@ -168,7 +168,7 @@ public class CliRunner {
                     vfr.addInspection(ExecutionTraceInspections.HOT_BTHREADS);
                     vfr.addInspection(ExecutionTraceInspections.HOT_TERMINATIONS);
                 }
-                String maxDepthStr = keyForValue(Option.MAX_TRACE_LENGTH, args);
+                String maxDepthStr = valueForKey(Option.MAX_TRACE_LENGTH, args);
                 if (maxDepthStr != null) {
                     try {
                         long maxDepth = Long.parseLong(maxDepthStr.trim());
@@ -239,7 +239,7 @@ public class CliRunner {
         return Arrays.stream(args).anyMatch(s -> s.trim().equals(aSwitch.flag));
     }
 
-    private static String keyForValue(Option option, String args[]) {
+    private static String valueForKey(Option option, String args[]) {
         String aKey = option.flag;
         for (int idx = 0; idx < args.length; idx++) {
             if (args[idx].startsWith(aKey + "=")) {
