@@ -31,13 +31,14 @@ jobs:
           java-version: '25'
           cache: maven
 
-      # COBPjs depends on BPjs 0.15.0-cobp-step, which exists only on a BPjs branch. Build it from there,
-      # without its tests. Remove this step once the event step of storage strategies that it adds is part of a BPjs
-      # release and pom.xml names that release.
+      # COBPjs depends on BPjs 0.15.0-cobp-step, built here (without BPjs's tests) from the BPjs branch below and
+      # renamed, because the branch still carries the version of the released 0.15.0. Build from BPjs develop once
+      # the branch is merged. Remove this step once the code is in a BPjs release and pom.xml names it.
       - name: Install the BPjs build that COBPjs depends on
         run: |
-          git clone --depth 1 --branch cobp-strategy-step https://github.com/bThink-BGU/BPjs.git "$RUNNER_TEMP/BPjs"
+          git clone --depth 1 --branch 266-bthread-done-and-handler-errors https://github.com/bThink-BGU/BPjs.git "$RUNNER_TEMP/BPjs"
           git -C "$RUNNER_TEMP/BPjs" log -1 --format='BPjs at %h %s'
+          mvn -B -q -f "$RUNNER_TEMP/BPjs/pom.xml" versions:set -DnewVersion=0.15.0-cobp-step -DgenerateBackupPoms=false
           mvn -B -q -f "$RUNNER_TEMP/BPjs/pom.xml" install -Dmaven.test.skip=true
 
       - name: Run the tests
