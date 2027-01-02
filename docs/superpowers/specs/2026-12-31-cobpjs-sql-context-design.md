@@ -347,6 +347,10 @@ now harmless.
 > is unchanged, a run stops with the error, and verification reports a violation
 > with the trace.
 
+> Note (2027-01-02, later the same day): BPjs reports a failed `bp.ASSERT` in
+> the event step as a failed assertion, and COBPjs lets it through: the event step
+> throws the `FailedAssertionException` found in the effect's failure.
+
 One general extension point, on a new branch of the BPjs repository.
 
 ``java

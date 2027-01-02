@@ -13,7 +13,7 @@ The library gives a program the object `ctx`, and gives function effects the obj
 ## Errors
 
 * A definition that fails (bad SQL, a table without a primary key, a duplicate name, an argument of the wrong type, ...) throws an error and leaves no trace: nothing is defined under that name and the context is as it was before the call. A caught error has no further effect, and the program starts without that definition; an error that is not caught stops the program, like any error in top-level code.
-* An error in an effect that the effect does not catch leaves the context unchanged. The run reports an error and verification reports a violation. See [Effects](#effects).
+* An error in an effect that the effect does not catch leaves the context unchanged. The run reports an error and verification reports a violation. A failed `bp.ASSERT` in a function effect is a failed assertion instead. See [Effects](#effects).
 * `ctx.runQuery` at the top level fails with `The context can be read only from a b-thread, an interrupt handler or an effect`.
 
 ## Definitions
@@ -118,7 +118,7 @@ Changes the context.
 
 * An effect runs once for each selected event that has its name. Events without an effect do not touch the context.
 * One effect is one transaction. If an SQL statement of an SQL effect fails, or a function effect throws an error that it does not catch, the context is unchanged and the run reports an error; verification reports a violation. Inside a function effect, a call that throws leaves the context as it was before the call (a `db.exec` of several statements changes all or nothing), so the function may catch the error and go on: a caught error has no further effect. Only a Java `Error`, or a failure to undo what a call changed, fails the effect although it was caught.
-* A failed `bp.ASSERT` in a function effect is an error of the effect, like any other: the context is unchanged, the run reports an error, and verification reports a violation with the trace. An invariant that should be a failed assertion belongs in a b-thread.
+* A failed `bp.ASSERT` in a function effect that the effect does not catch is a failed assertion, not an error: the context is unchanged, the run stops and tells its listeners of the failed assertion (`assertionFailed`), and verification reports a failed assertion with the trace.
 * Effects must be deterministic: no clock, no random numbers, in JS or in SQL.
 * A function effect gets its own copy of the event. Changing the event, or the plain objects and arrays in its data, has no effect outside the function; other values, such as rows and seeds, are not copied. An event that is an instance of a Java subclass of `BEvent` and whose data is a plain JS object or array arrives in a function effect as a plain `BEvent` with the same name and a copy of the data, so the subclass's own members are not available there. Only when the data needs no copy is the subclass instance itself passed; an effect must not change it.
 
