@@ -14,6 +14,7 @@
         <maven.compiler.source>25</maven.compiler.source>
         <maven.compiler.target>25</maven.compiler.target>
         <maven.compiler.release>25</maven.compiler.release>
+        <bpjs.version>0.15.0-cobp-step</bpjs.version>
         <exec.mainClass>il.ac.bgu.cs.bp.bpjs.context.CliRunner</exec.mainClass>
     </properties>
 
@@ -21,7 +22,7 @@
         <dependency>
             <groupId>com.github.bthink-bgu</groupId>
             <artifactId>BPjs</artifactId>
-            <version>0.15.0-cobp-step</version>
+            <version>${bpjs.version}</version>
         </dependency>
 
         <dependency>
