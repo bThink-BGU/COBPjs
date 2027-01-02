@@ -62,8 +62,8 @@ final class ContextStorageStrategy implements StorageModificationStrategy {
     /**
      * Applies the event's effect and, if it changed the context, ends and starts live copies; returns the
      * modification that stores the new image, or none if that image is the stored one. A failed
-     * {@code bp.ASSERT} that fails the effect is thrown as it is, which BPjs reports as a failed assertion, and
-     * any other failure of the effect as an error.
+     * {@code bp.ASSERT} that fails the effect is thrown as it is if the effect was undone, which BPjs reports
+     * as a failed assertion, and any other failure of the effect as an error.
      */
     @Override
     public StorageConsolidationResult.Success eventSelected(BEvent event, BProgramSyncSnapshot bpss) {
@@ -81,7 +81,9 @@ final class ContextStorageStrategy implements StorageModificationStrategy {
             try {
                 after = applyEffect(before, event, bpss);
             } catch (BPjsRuntimeException e) {
-                for (Throwable cause = e.getCause(); cause != null; cause = cause.getCause()) {
+                // a suppressed exception tells that undoing the effect failed
+                for (Throwable cause = e; cause != null && cause.getSuppressed().length == 0;
+                        cause = cause.getCause()) {
                     if (cause instanceof FailedAssertionException) {
                         throw (FailedAssertionException) cause;
                     }

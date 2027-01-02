@@ -2,6 +2,7 @@ package il.ac.bgu.cs.bp.bpjs.context;
 
 import il.ac.bgu.cs.bp.bpjs.analysis.VerificationResult;
 import il.ac.bgu.cs.bp.bpjs.exceptions.BPjsRuntimeException;
+import il.ac.bgu.cs.bp.bpjs.execution.tasks.FailedAssertionException;
 import il.ac.bgu.cs.bp.bpjs.model.BProgram;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -218,6 +219,75 @@ public class CatchableErrorsTest {
                 }));
 
         assertTrue(e.getMessage().contains("could not be undone"), e.getMessage());
+    }
+
+    @Test
+    void aFailedRollbackWinsOverAFailedAssertionThatFollowsIt() {
+        ContextEngine engine = engineOfItems();
+        ContextImage initial = engine.start();
+        FailedAssertionException assertion = new FailedAssertionException("x");
+
+        BPjsRuntimeException e = assertThrows(BPjsRuntimeException.class,
+                () -> engine.applyEffect(initial, "Js", ParamSource.NONE, session -> {
+                    try {
+                        session.exec("DELETE FROM item WHERE id = :id", path -> {
+                            engine.close();
+                            throw new IllegalArgumentException("boom");
+                        });
+                    } catch (RuntimeException ignored) {
+                        // as a JS effect may do
+                    }
+                    throw assertion;
+                }));
+
+        assertTrue(e.getMessage().contains("could not be undone"), e.getMessage());
+        for (Throwable cause = e; cause != null; cause = cause.getCause()) {
+            assertFalse(cause instanceof FailedAssertionException, cause.toString());
+        }
+        assertTrue(Arrays.asList(e.getCause().getSuppressed()).contains(assertion));
+    }
+
+    @Test
+    void anErrorWinsOverAFailedAssertionThatFollowsIt() {
+        try (ContextEngine engine = engineOfItems()) {
+            ContextImage initial = engine.start();
+            FailedAssertionException assertion = new FailedAssertionException("x");
+
+            AssertionError error = assertThrows(AssertionError.class,
+                    () -> engine.applyEffect(initial, "Js", ParamSource.NONE, session -> {
+                        try {
+                            session.exec("DELETE FROM item WHERE id = :id", path -> {
+                                throw new AssertionError("boom");
+                            });
+                        } catch (AssertionError ignored) {
+                            // as a Java body may do
+                        }
+                        throw assertion;
+                    }));
+
+            assertEquals("boom", error.getMessage());
+            assertTrue(Arrays.asList(error.getSuppressed()).contains(assertion));
+        }
+    }
+
+    /** Closes the engines of the programs, so that no effect can be undone, for a program to call. */
+    public static void closeContexts() {
+        TestSupport.closeEngines();
+    }
+
+    @Test
+    void aFailedAssertionOfAnEffectThatCannotBeUndoneIsAnError() {
+        BProgram bprog = program(DAL, String.join("\n",
+                "ctx.effect('go', function () {",
+                "  Packages.il.ac.bgu.cs.bp.bpjs.context.CatchableErrorsTest.closeContexts()",
+                "  bp.ASSERT(false, 'broken rule')",
+                "})"), REPORT);
+
+        Exception error = runToError(bprog);
+
+        assertTrue(error instanceof BPjsRuntimeException, error.toString());
+        assertTrue(error.getMessage().contains("Effect of event 'go' failed"), error.getMessage());
+        assertEquals(1, error.getCause().getSuppressed().length, "the rollback failure");
     }
 
     /** A read whose parameter getter changes the context, and then the read fails. */

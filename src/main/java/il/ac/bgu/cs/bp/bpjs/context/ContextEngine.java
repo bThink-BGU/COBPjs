@@ -743,6 +743,9 @@ public final class ContextEngine implements AutoCloseable {
             try {
                 jsBody.run(session);
                 session.rethrowFatal();
+            } catch (RuntimeException | Error e) {
+                session.rethrowFatalOver(e);
+                throw e;
             } finally {
                 session.valid = false;
             }
@@ -836,6 +839,20 @@ public final class ContextEngine implements AutoCloseable {
                     throw e;
                 }
             });
+        }
+
+        /** Throws the fatal failure, if thrown does not carry it, with thrown suppressed on it. */
+        private void rethrowFatalOver(Throwable thrown) {
+            if (fatal == null) {
+                return;
+            }
+            for (Throwable cause = thrown; cause != null; cause = cause.getCause()) {
+                if (cause == fatal) {
+                    return;
+                }
+            }
+            fatal.addSuppressed(thrown);
+            rethrowFatal();
         }
 
         private void rethrowFatal() {
