@@ -883,7 +883,7 @@ class EffectsAndReadsTest {
     @Test
     void failedAssertionInAnEffectIsAFailedAssertionViolation() {
         BProgram bprog = program(DAL,
-                "ctx.effect('check', function () { bp.ASSERT(false, 'broken rule') })",
+                "ctx.effect('check', function (db) { db.exec('UPDATE room SET occupied = TRUE'); bp.ASSERT(false, 'broken rule') })",
                 bthread("bt", "sync({request: Event('check')})"));
 
         VerificationResult result = verify(bprog);
@@ -895,6 +895,7 @@ class EffectsAndReadsTest {
         assertTrue(tag instanceof FailedAssertionViolation, tag.toString());
         assertEquals("broken rule", tag.getMessage());
         assertFalse(violation.getCounterExampleTrace().getNodes().isEmpty());
+        assertContextUnchanged(bprog, violation.getCounterExampleTrace().getNodes().get(0).getState());
     }
 
     @Test
