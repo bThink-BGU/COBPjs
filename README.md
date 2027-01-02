@@ -1,6 +1,6 @@
 # COBPjs
 
-[![](https://jitpack.io/v/bThink-BGU/COBPjs.svg)](https://jitpack.io/#bThink-BGU/COBPjs)
+[![](https://jitpack.io/v/bThink-BGU/COBPjs.svg)](https://jitpack.io/#bThink-BGU/COBPjs) [![Documentation](https://github.com/bThink-BGU/COBPjs/actions/workflows/docs.yml/badge.svg)](https://bthink-bgu.github.io/COBPjs/)
 
 A JavaScript-based library for [Context-Oriented Behavioral Programming (COBP)](https://www.sciencedirect.com/science/article/pii/S095058492030094X), built on [BPjs](https://github.com/bThink-BGU/BPjs).
 
