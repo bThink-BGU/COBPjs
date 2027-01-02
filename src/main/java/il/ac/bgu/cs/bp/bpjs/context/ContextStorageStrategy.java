@@ -2,7 +2,6 @@ package il.ac.bgu.cs.bp.bpjs.context;
 
 import il.ac.bgu.cs.bp.bpjs.exceptions.BPjsRuntimeException;
 import il.ac.bgu.cs.bp.bpjs.execution.jsproxy.MapProxy;
-import il.ac.bgu.cs.bp.bpjs.execution.tasks.FailedAssertionException;
 import il.ac.bgu.cs.bp.bpjs.model.BEvent;
 import il.ac.bgu.cs.bp.bpjs.model.BProgram;
 import il.ac.bgu.cs.bp.bpjs.model.BProgramSyncSnapshot;
@@ -78,18 +77,7 @@ final class ContextStorageStrategy implements StorageModificationStrategy {
         ContextImage before = engine.adopt(stored);
         ContextImage after = before;
         if (engine.hasEffect(event.getName())) {
-            try {
-                after = applyEffect(before, event, bpss);
-            } catch (BPjsRuntimeException e) {
-                // a suppressed exception tells that undoing the effect failed
-                for (Throwable cause = e; cause != null && cause.getSuppressed().length == 0;
-                        cause = cause.getCause()) {
-                    if (cause instanceof FailedAssertionException) {
-                        throw (FailedAssertionException) cause;
-                    }
-                }
-                throw e;
-            }
+            after = applyEffect(before, event, bpss);
         }
         if (after != before) {
             Set<String> ending = updateLiveCopies(before, after, bpss);

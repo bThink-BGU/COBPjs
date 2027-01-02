@@ -14,7 +14,9 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static il.ac.bgu.cs.bp.bpjs.context.TestSupport.program;
 import static il.ac.bgu.cs.bp.bpjs.context.TestSupport.run;
@@ -222,6 +224,41 @@ public class CatchableErrorsTest {
     }
 
     @Test
+    void aCleanlyUndoneFailedAssertionIsThrownAsItIs() {
+        try (ContextEngine engine = engineOfItems()) {
+            ContextImage initial = engine.start();
+            FailedAssertionException assertion = new FailedAssertionException("x");
+
+            FailedAssertionException thrown = assertThrows(FailedAssertionException.class,
+                    () -> engine.applyEffect(initial, "Js", ParamSource.NONE, session -> {
+                        session.exec("DELETE FROM item", ParamSource.NONE);
+                        throw assertion;
+                    }));
+
+            assertSame(assertion, thrown);
+            assertEquals(List.of("a", "b", "c"), storageOrder(engine));
+        }
+    }
+
+    @Test
+    void aFailedRollbackOfAnUncaughtCallFailsTheEffect() {
+        ContextEngine engine = engineOfItems();
+        ContextImage initial = engine.start();
+        IllegalArgumentException boom = new IllegalArgumentException("boom");
+
+        BPjsRuntimeException e = assertThrows(BPjsRuntimeException.class,
+                () -> engine.applyEffect(initial, "Js", ParamSource.NONE, session ->
+                        session.exec("DELETE FROM item WHERE id = :id", path -> {
+                            engine.close();
+                            throw boom;
+                        })));
+
+        assertTrue(e.getMessage().contains("could not be undone"), e.getMessage());
+        // the call's own error wraps what its parameter threw
+        assertTrue(Arrays.stream(e.getCause().getSuppressed()).anyMatch(call -> call.getCause() == boom));
+    }
+
+    @Test
     void aFailedRollbackWinsOverAFailedAssertionThatFollowsIt() {
         ContextEngine engine = engineOfItems();
         ContextImage initial = engine.start();
@@ -288,6 +325,10 @@ public class CatchableErrorsTest {
         assertTrue(error instanceof BPjsRuntimeException, error.toString());
         assertTrue(error.getMessage().contains("Effect of event 'go' failed"), error.getMessage());
         assertEquals(1, error.getCause().getSuppressed().length, "the rollback failure");
+        List<Throwable> chain = Stream.iterate((Throwable) error, Objects::nonNull, Throwable::getCause)
+                .collect(Collectors.toList());
+        assertTrue(chain.stream().anyMatch(cause -> cause instanceof FailedAssertionException), chain.toString());
+        assertTrue(chain.stream().anyMatch(cause -> cause.getSuppressed().length > 0), chain.toString());
     }
 
     /** A read whose parameter getter changes the context, and then the read fails. */

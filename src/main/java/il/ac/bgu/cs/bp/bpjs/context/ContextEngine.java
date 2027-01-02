@@ -1,6 +1,7 @@
 package il.ac.bgu.cs.bp.bpjs.context;
 
 import il.ac.bgu.cs.bp.bpjs.exceptions.BPjsRuntimeException;
+import il.ac.bgu.cs.bp.bpjs.execution.tasks.FailedAssertionException;
 
 import java.lang.ref.WeakReference;
 import java.sql.Savepoint;
@@ -300,7 +301,7 @@ public final class ContextEngine implements AutoCloseable {
     /**
      * Applies the effect of eventName in one transaction. The statements of a SQL effect get eventData as
      * parameters; a JS function effect runs jsBody. Returns image itself when nothing changed. A failed effect
-     * throws, and changes nothing.
+     * throws, and changes nothing; a failed {@code bp.ASSERT} of an effect that was undone is thrown as it is.
      */
     ContextImage applyEffect(ContextImage image, String eventName, ParamSource eventData, EffectBody jsBody) {
         require(image, "applyEffect", "image");
@@ -327,9 +328,14 @@ public final class ContextEngine implements AutoCloseable {
                 loaded = result;
                 return result;
             } catch (RuntimeException | Error e) {
-                discardEffect(e);
+                boolean undone = discardEffect(e);
                 if (e instanceof Error) {
                     throw (Error) e;
+                }
+                for (Throwable cause = e; undone && cause != null; cause = cause.getCause()) {
+                    if (cause instanceof FailedAssertionException) {
+                        throw (FailedAssertionException) cause;
+                    }
                 }
                 throw new BPjsRuntimeException(
                         "Effect of event '" + eventName + "' failed: " + e.getMessage(), e);
@@ -620,15 +626,17 @@ public final class ContextEngine implements AutoCloseable {
         }
     }
 
-    /** Undoes a failed effect. Failures to do so are attached to the effect's own error. */
-    private void discardEffect(Throwable cause) {
+    /** Undoes a failed effect, and tells whether it could. A failure to do so is attached to the effect's error. */
+    private boolean discardEffect(Throwable cause) {
         // first, so that the image is reloaded even if the rest fails, or the effect was already committed
         loaded = null;
         try {
             db.rollback();
             db.drainDirtyTables();
+            return true;
         } catch (RuntimeException e) {
             cause.addSuppressed(e);
+            return false;
         }
     }
 

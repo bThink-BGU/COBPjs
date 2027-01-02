@@ -883,7 +883,11 @@ class EffectsAndReadsTest {
     @Test
     void failedAssertionInAnEffectIsAFailedAssertionViolation() {
         BProgram bprog = program(DAL,
-                "ctx.effect('check', function (db) { db.exec('UPDATE room SET occupied = TRUE'); bp.ASSERT(false, 'broken rule') })",
+                String.join("\n",
+                        "ctx.effect('check', function (db) {",
+                        "  db.exec('UPDATE room SET occupied = TRUE')",
+                        "  bp.ASSERT(false, 'broken rule')",
+                        "})"),
                 bthread("bt", "sync({request: Event('check')})"));
 
         VerificationResult result = verify(bprog);
