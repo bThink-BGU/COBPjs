@@ -65,13 +65,13 @@ final class ContextStorageStrategy implements StorageModificationStrategy {
      */
     @Override
     public StorageConsolidationResult.Success eventSelected(BEvent event, BProgramSyncSnapshot bpss) {
+        // first, so that a step that throws ends no live copy
+        LiveCopyInterrupt.clearEnding();
         // setup() alone leaves the b-threads queued in BPjs, and they would start as new ones in this step
         if (!programStarted) {
             throw new IllegalStateException("The b-program was not started. A b-program that continues a snapshot"
                     + " which another b-program wrote must be started first: setup().start(...)");
         }
-        // first, so that a step that throws ends no live copy
-        LiveCopyInterrupt.clearEnding();
         ContextImage stored = (ContextImage) bpss.getDataStore().get(ContextBProgram.STORE_KEY);
         ContextImage before = engine.adopt(stored);
         ContextImage after = engine.hasEffect(event.getName()) ? applyEffect(before, event, bpss) : before;
@@ -119,6 +119,8 @@ final class ContextStorageStrategy implements StorageModificationStrategy {
         if (modifications.getUpdates().containsKey(ContextBProgram.STORE_KEY)) {
             throw reservedKey();
         }
+        // BPjs has checked the interrupt sets for the last step's event; the event is not kept
+        LiveCopyInterrupt.clearEnding();
         interruptibleLiveCopies(nextRoundBThreads);
         return modifications;
     }
@@ -128,6 +130,7 @@ final class ContextStorageStrategy implements StorageModificationStrategy {
     public StorageConsolidationResult resolve(StorageConsolidationResult.Conflict conflict,
             BProgramSyncSnapshot bpss, Set<BThreadSyncSnapshot> nextRoundBThreads) {
         programStarted = true;
+        LiveCopyInterrupt.clearEnding();
         // the snapshot of a conflict can still be triggered
         interruptibleLiveCopies(nextRoundBThreads);
         return conflict;

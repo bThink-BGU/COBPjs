@@ -9,6 +9,7 @@ import il.ac.bgu.cs.bp.bpjs.model.BEvent;
 import il.ac.bgu.cs.bp.bpjs.model.BProgram;
 import il.ac.bgu.cs.bp.bpjs.model.BProgramSyncSnapshot;
 import il.ac.bgu.cs.bp.bpjs.model.BThreadSyncSnapshot;
+import il.ac.bgu.cs.bp.bpjs.model.StorageConsolidationResult;
 import il.ac.bgu.cs.bp.bpjs.model.SyncStatement;
 import il.ac.bgu.cs.bp.bpjs.model.eventselection.EventSelectionResult;
 import il.ac.bgu.cs.bp.bpjs.model.eventselection.SimpleEventSelectionStrategy;
@@ -20,6 +21,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -325,6 +327,55 @@ class LiveCopiesTest {
             BProgramSyncSnapshot next = started.triggerEvent(new BEvent("other"), executor, List.of(),
                     bprog.getStorageModificationStrategy());
             assertEquals(List.of("Live copy: guard [r1]", "env"), bthreadNames(next));
+        } finally {
+            executor.shutdown();
+        }
+    }
+
+    @Test
+    void aLiveCopyEndsThoughItsEffectChangedAnObjectThatItsSyncHolds() {
+        // in the requested event, in the sync data and in bp.thread.data: BPjs hashes all three with the b-thread
+        String[] syncs = {
+                "sync({request: Event('report', stats)})",
+                "sync({waitFor: Event('after')}, stats)",
+                "bp.thread.data.stats = stats\nsync({waitFor: Event('after')})"};
+        for (String sync : syncs) {
+            List<String> trace = runWithDal(
+                    "const stats = {n: 0}",
+                    "ctx.effect('count', function (db) {",
+                    "    stats.n++",
+                    "    db.exec('UPDATE room SET occupied = FALSE')",
+                    "})",
+                    cbt("guard", "Occupied", sync, "sync({request: Event('resumed')})"),
+                    bthread("env",
+                            "const report = named('report')",
+                            "sync({request: Event('count'), block: report})",
+                            "sync({request: Event('after'), block: report})",
+                            "sync({request: Event('end'), block: report})"));
+
+            assertEquals(List.of("count", "after", "end"), trace, sync);
+        }
+    }
+
+    @Test
+    void theEndingOfAStepIsForgottenAtTheNextSynchronization() throws Exception {
+        BProgram bprog = withDal(
+                cbt("guard", "Occupied", "sync({waitFor: Event('never')})"),
+                bthread("env", "sync({waitFor: Event('never')})"));
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try (Context ignored = BPjs.enterRhinoContext()) {
+            BProgramSyncSnapshot started = bprog.setup().start(executor, bprog.getStorageModificationStrategy());
+            SyncStatement guard = started.getBThreadSnapshots().stream()
+                    .filter(bt -> bt.getName().equals("Live copy: guard [r1]"))
+                    .findAny().orElseThrow().getSyncStatement();
+            BEvent leave = new BEvent("leave", Map.of("room", "r1"));
+
+            bprog.getStorageModificationStrategy().eventSelected(leave, started);
+            assertTrue(guard.getInterrupt().contains(leave));
+            bprog.getStorageModificationStrategy().incomingModifications(
+                    new StorageConsolidationResult.Success(Map.of()), started, new HashSet<>());
+
+            assertFalse(guard.getInterrupt().contains(leave));
         } finally {
             executor.shutdown();
         }

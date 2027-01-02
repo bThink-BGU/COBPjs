@@ -7,6 +7,7 @@ import il.ac.bgu.cs.bp.bpjs.exceptions.BPjsRuntimeException;
 import il.ac.bgu.cs.bp.bpjs.model.BEvent;
 import il.ac.bgu.cs.bp.bpjs.model.BProgram;
 import il.ac.bgu.cs.bp.bpjs.model.BProgramSyncSnapshot;
+import il.ac.bgu.cs.bp.bpjs.model.BThreadSyncSnapshot;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -274,6 +275,40 @@ class SerializationTest {
         start(reader);
 
         assertContinues(readBack(reader, bytes));
+    }
+
+    /** A live copy with an interrupt set of its own, which ends when its room is left. */
+    private static final String LEAVING = String.join("\n",
+            "ctx.effect('leave', `UPDATE room SET occupied = FALSE WHERE id = :room`)",
+            "ctx.bthread('guard', 'Occupied', function (room) {",
+            "  bp.sync({waitFor: named('never'), interrupt: named('stop')})",
+            "})",
+            "bthread('env', function () {",
+            "  sync({request: Event('leave', {room: 'r1'})})",
+            "  sync({request: Event('end')})",
+            "})");
+
+    private static List<String> bthreadNames(BProgramSyncSnapshot snapshot) {
+        return snapshot.getBThreadSnapshots().stream()
+                .map(BThreadSyncSnapshot::getName)
+                .sorted()
+                .collect(Collectors.toList());
+    }
+
+    @Test
+    void anotherBProgramContinuesASnapshotInWhichALiveCopyThenEnds() throws Exception {
+        BProgram writer = program(DAL, LEAVING);
+        engine(writer).setPortableSnapshots(true);
+        byte[] bytes = new BProgramIO(writer).serialize(start(writer));
+        engine(writer).close();
+        BProgram reader = program(DAL, LEAVING);
+        start(reader);
+        BProgramSyncSnapshot read = readBack(reader, bytes);
+        assertEquals(List.of("Live copy: guard [r1]", "env"), bthreadNames(read));
+
+        BProgramSyncSnapshot left = trigger(read, "leave");
+
+        assertEquals(List.of("env"), bthreadNames(left));
     }
 
     @Test
