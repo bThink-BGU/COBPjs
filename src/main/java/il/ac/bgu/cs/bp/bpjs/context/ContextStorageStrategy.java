@@ -2,6 +2,7 @@ package il.ac.bgu.cs.bp.bpjs.context;
 
 import il.ac.bgu.cs.bp.bpjs.exceptions.BPjsRuntimeException;
 import il.ac.bgu.cs.bp.bpjs.execution.jsproxy.MapProxy;
+import il.ac.bgu.cs.bp.bpjs.execution.tasks.FailedAssertionException;
 import il.ac.bgu.cs.bp.bpjs.model.BEvent;
 import il.ac.bgu.cs.bp.bpjs.model.BProgram;
 import il.ac.bgu.cs.bp.bpjs.model.BProgramSyncSnapshot;
@@ -60,8 +61,9 @@ final class ContextStorageStrategy implements StorageModificationStrategy {
 
     /**
      * Applies the event's effect and, if it changed the context, ends and starts live copies; returns the
-     * modification that stores the new image, or none if that image is the stored one. A failure of the effect,
-     * a failed assertion in it included, is thrown as an error.
+     * modification that stores the new image, or none if that image is the stored one. A failed
+     * {@code bp.ASSERT} that fails the effect is thrown as it is, which BPjs reports as a failed assertion, and
+     * any other failure of the effect as an error.
      */
     @Override
     public StorageConsolidationResult.Success eventSelected(BEvent event, BProgramSyncSnapshot bpss) {
@@ -74,7 +76,19 @@ final class ContextStorageStrategy implements StorageModificationStrategy {
         }
         ContextImage stored = (ContextImage) bpss.getDataStore().get(ContextBProgram.STORE_KEY);
         ContextImage before = engine.adopt(stored);
-        ContextImage after = engine.hasEffect(event.getName()) ? applyEffect(before, event, bpss) : before;
+        ContextImage after = before;
+        if (engine.hasEffect(event.getName())) {
+            try {
+                after = applyEffect(before, event, bpss);
+            } catch (BPjsRuntimeException e) {
+                for (Throwable cause = e.getCause(); cause != null; cause = cause.getCause()) {
+                    if (cause instanceof FailedAssertionException) {
+                        throw (FailedAssertionException) cause;
+                    }
+                }
+                throw e;
+            }
+        }
         if (after != before) {
             Set<String> ending = updateLiveCopies(before, after, bpss);
             if (!ending.isEmpty()) {

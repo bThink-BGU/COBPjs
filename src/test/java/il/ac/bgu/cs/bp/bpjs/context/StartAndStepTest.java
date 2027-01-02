@@ -1,5 +1,6 @@
 package il.ac.bgu.cs.bp.bpjs.context;
 
+import il.ac.bgu.cs.bp.bpjs.analysis.ExecutionTrace;
 import il.ac.bgu.cs.bp.bpjs.analysis.VerificationResult;
 import il.ac.bgu.cs.bp.bpjs.analysis.violations.DetectedSafetyViolation;
 import il.ac.bgu.cs.bp.bpjs.analysis.violations.JsErrorViolation;
@@ -441,7 +442,7 @@ public class StartAndStepTest {
             bthread("env", "sync({request: Event('boom')})", "record('env resumed')")};
 
     @Test
-    void aFailedAssertionInAnEffectIsAnErrorThatEndsNoLiveCopyInARun() {
+    void aFailedAssertionInAnEffectIsAFailedAssertionThatEndsNoLiveCopyInARun() {
         BProgram bprog = program(FAILING_ASSERTION);
         TestSupport.SnapshotRecorder recorder = bprog.setEventSelectionStrategy(new TestSupport.SnapshotRecorder());
         List<SafetyViolationTag> failed = new ArrayList<>();
@@ -467,28 +468,29 @@ public class StartAndStepTest {
 
         runner.run();
 
-        assertEquals(List.of(), failed);
-        assertEquals(1, errors.size(), errors.toString());
-        assertTrue(errors.get(0).getMessage().contains("broken"), errors.get(0).getMessage());
-        assertTrue(errors.get(0).getMessage().contains("Effect of event 'boom' failed"), errors.get(0).getMessage());
+        assertEquals(List.of(), errors);
+        assertEquals(1, failed.size(), failed.toString());
+        assertFailedAssertion("broken", "---event_step", failed.get(0));
         assertEquals(List.of(), removed);
-        // the run stops at the error: nothing is resumed, no live copy ends and no handler runs
+        // the run stops at the assertion: nothing is resumed, no live copy ends and no handler runs
         assertEquals(List.of(), LOG);
         assertUnchanged(bprog, recorder.snapshots().get(0));
     }
 
     @Test
-    void aFailedAssertionInAnEffectIsAJsErrorViolationThatEndsNoLiveCopyInVerification() {
+    void aFailedAssertionInAnEffectIsAViolationThatEndsNoLiveCopyInVerification() {
         BProgram bprog = program(FAILING_ASSERTION);
 
         VerificationResult result = verify(bprog);
 
         Violation violation = result.getViolation().orElseThrow();
-        assertTrue(violation instanceof JsErrorViolation, violation.describe());
-        assertTrue(violation.describe().contains("broken"), violation.describe());
-        assertTrue(violation.describe().contains("Effect of event 'boom' failed"), violation.describe());
+        assertTrue(violation instanceof DetectedSafetyViolation, violation.describe());
+        assertFailedAssertion("broken", "---event_step", ((DetectedSafetyViolation) violation).getDetectedViolation());
         assertEquals(List.of(), LOG);
-        assertUnchanged(bprog, violation.getCounterExampleTrace().getNodes().get(0).getState());
+        List<ExecutionTrace.Entry> nodes = violation.getCounterExampleTrace().getNodes();
+        assertFalse(nodes.isEmpty());
+        assertUnchanged(bprog, nodes.get(0).getState());
+        assertUnchanged(bprog, nodes.get(nodes.size() - 1).getState());
     }
 
     private static void assertUnchanged(BProgram bprog, BProgramSyncSnapshot snapshot) {

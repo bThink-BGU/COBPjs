@@ -3,7 +3,9 @@ package il.ac.bgu.cs.bp.bpjs.context;
 import il.ac.bgu.cs.bp.bpjs.analysis.DfsBProgramVerifier;
 import il.ac.bgu.cs.bp.bpjs.analysis.ExecutionTrace;
 import il.ac.bgu.cs.bp.bpjs.analysis.ExecutionTraceInspection;
+import il.ac.bgu.cs.bp.bpjs.analysis.ExecutionTraceInspections;
 import il.ac.bgu.cs.bp.bpjs.analysis.VerificationResult;
+import il.ac.bgu.cs.bp.bpjs.analysis.violations.DetectedSafetyViolation;
 import il.ac.bgu.cs.bp.bpjs.analysis.violations.JsErrorViolation;
 import il.ac.bgu.cs.bp.bpjs.analysis.violations.Violation;
 import il.ac.bgu.cs.bp.bpjs.exceptions.BPjsRuntimeException;
@@ -11,6 +13,8 @@ import il.ac.bgu.cs.bp.bpjs.model.BEvent;
 import il.ac.bgu.cs.bp.bpjs.model.BProgram;
 import il.ac.bgu.cs.bp.bpjs.model.BProgramSyncSnapshot;
 import il.ac.bgu.cs.bp.bpjs.model.BThreadSyncSnapshot;
+import il.ac.bgu.cs.bp.bpjs.model.FailedAssertionViolation;
+import il.ac.bgu.cs.bp.bpjs.model.SafetyViolationTag;
 import il.ac.bgu.cs.bp.bpjs.model.StorageConsolidationResult;
 import il.ac.bgu.cs.bp.bpjs.model.StorageModificationStrategy;
 import il.ac.bgu.cs.bp.bpjs.model.StringBProgram;
@@ -345,6 +349,7 @@ class EffectsAndReadsTest {
         VerificationResult result = verify(bprog);
 
         assertTrue(result.isViolationFound(), "a violation was expected");
+        assertTrue(result.getViolation().orElseThrow() instanceof JsErrorViolation);
         String description = result.getViolation().orElseThrow().describe();
         for (String part : messageParts) {
             assertTrue(description.contains(part), description);
@@ -876,21 +881,24 @@ class EffectsAndReadsTest {
     }
 
     @Test
-    void failedAssertionInAnEffectIsAJsErrorViolation() {
-        VerificationResult result = verify(program(DAL,
+    void failedAssertionInAnEffectIsAFailedAssertionViolation() {
+        BProgram bprog = program(DAL,
                 "ctx.effect('check', function () { bp.ASSERT(false, 'broken rule') })",
-                bthread("bt", "sync({request: Event('check')})")));
+                bthread("bt", "sync({request: Event('check')})"));
+
+        VerificationResult result = verify(bprog);
 
         assertTrue(result.isViolationFound());
         Violation violation = result.getViolation().orElseThrow();
-        assertTrue(violation instanceof JsErrorViolation, violation.describe());
-        assertTrue(violation.describe().contains("broken rule"), violation.describe());
-        assertTrue(violation.describe().contains("Effect of event 'check' failed"), violation.describe());
+        assertTrue(violation instanceof DetectedSafetyViolation, violation.describe());
+        SafetyViolationTag tag = ((DetectedSafetyViolation) violation).getDetectedViolation();
+        assertTrue(tag instanceof FailedAssertionViolation, tag.toString());
+        assertEquals("broken rule", tag.getMessage());
         assertFalse(violation.getCounterExampleTrace().getNodes().isEmpty());
     }
 
     @Test
-    void failedAssertionInAnEffectIsAnErrorOfARun() {
+    void failedAssertionInAnEffectIsAFailedAssertionOfARun() {
         String[] behaviour = {
                 "ctx.effect('check', function (db) {",
                 "  db.exec('UPDATE room SET occupied = TRUE')",
@@ -901,15 +909,53 @@ class EffectsAndReadsTest {
         TestSupport.Outcomes outcomes = runAndVerify(DAL, String.join("\n", behaviour));
 
         outcomes.assertAgree();
-        assertTrue(outcomes.failedAssertions.isEmpty());
-        assertEquals(1, outcomes.errors.size(), outcomes.errors::toString);
-        String error = outcomes.errors.get(0).getMessage();
-        assertTrue(error.contains("broken rule"), error);
-        assertTrue(error.contains("Effect of event 'check' failed"), error);
+        assertTrue(outcomes.errors.isEmpty(), outcomes.errors::toString);
+        assertEquals(1, outcomes.failedAssertions.size());
+        assertEquals("broken rule", outcomes.failedAssertions.get(0).getMessage());
         BProgram bprog = program(DAL, String.join("\n", behaviour));
         TestSupport.SnapshotRecorder recorder = bprog.setEventSelectionStrategy(new TestSupport.SnapshotRecorder());
         assertThrows(AssertionError.class, () -> run(bprog));
         assertContextUnchanged(bprog, recorder.snapshots().get(0));
+    }
+
+    @Test
+    void failedAssertionInAnEffectThatCaughtItIsNoFailure() {
+        TestSupport.Outcomes outcomes = runAndVerify(DAL,
+                "ctx.effect('check', function (db) {\n"
+                        + "  db.exec('UPDATE room SET occupied = TRUE')\n"
+                        + "  try { bp.ASSERT(false, 'broken rule') } catch (e) { }\n"
+                        + "})",
+                bthread("bt",
+                        "sync({request: Event('check')})",
+                        "sync({request: Event('occupied ' + ctx.runQuery('Occupied').length)})"));
+
+        outcomes.assertAgree();
+        assertEquals(List.of("check", "occupied 2"), outcomes.runEvents);
+        assertFalse(outcomes.verification.isViolationFound());
+    }
+
+    @Test
+    void verificationThatIgnoresFailedAssertionsGoesOnWithoutTheEffectsChanges() {
+        BProgram bprog = program(DAL,
+                "ctx.effect('check', function (db) {",
+                "  db.exec('UPDATE room SET occupied = TRUE')",
+                "  bp.ASSERT(false, 'broken rule')",
+                "})",
+                bthread("bt", "sync({request: Event('check')})", "bp.ASSERT(false, 'resumed')"));
+        DfsBProgramVerifier verifier = new DfsBProgramVerifier();
+        ExecutionTraceInspections.DEFAULT_SET.forEach(verifier::addInspection);
+        assertTrue(verifier.removeInspection(ExecutionTraceInspections.FAILED_ASSERTIONS));
+        List<BProgramSyncSnapshot> states = new ArrayList<>();
+        verifier.addInspection(ExecutionTraceInspection.named("recorder", trace -> {
+            states.add(trace.getNodes().get(trace.getNodes().size() - 1).getState());
+            return Optional.empty();
+        }));
+
+        VerificationResult result = assertDoesNotThrow(() -> verifier.verify(bprog));
+
+        assertFalse(result.isViolationFound(), () -> result.getViolation().orElseThrow().describe());
+        assertTrue(states.stream().anyMatch(state -> !state.isStateValid()), "the effect did not run");
+        states.forEach(state -> assertContextUnchanged(bprog, state));
     }
 
     /** The interrupt handler of a later event reads the store, which the effect before it was refused. */

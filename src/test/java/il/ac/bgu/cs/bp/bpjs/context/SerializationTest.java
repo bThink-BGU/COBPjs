@@ -8,6 +8,7 @@ import il.ac.bgu.cs.bp.bpjs.model.BEvent;
 import il.ac.bgu.cs.bp.bpjs.model.BProgram;
 import il.ac.bgu.cs.bp.bpjs.model.BProgramSyncSnapshot;
 import il.ac.bgu.cs.bp.bpjs.model.BThreadSyncSnapshot;
+import il.ac.bgu.cs.bp.bpjs.model.FailedAssertionViolation;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -197,6 +198,22 @@ class SerializationTest {
             BProgramSyncSnapshot renamed = trigger(continuation, "rename");
             assertEquals(List.of("kitchen>kitchen 1/2", "office>lab 1/2"), selectable(renamed));
         }
+    }
+
+    @Test
+    void aFailedAssertionInAnEffectOfAReadBackSnapshotIsAFailedAssertion() throws Exception {
+        BProgram bprog = program(DAL,
+                "ctx.effect('check', function (db) { db.exec('UPDATE room SET occupied = TRUE');"
+                        + " bp.ASSERT(false, 'broken rule') })",
+                "bthread('env', function () { sync({request: Event('check')}) })");
+        engine(bprog).setPortableSnapshots(true);
+        BProgramSyncSnapshot read = roundTrip(start(bprog));
+
+        BProgramSyncSnapshot after = trigger(read, "check");
+
+        assertTrue(after.getViolationTag() instanceof FailedAssertionViolation, String.valueOf(after.getViolationTag()));
+        assertEquals("broken rule", after.getViolationTag().getMessage());
+        assertEquals(image(read), image(after));
     }
 
     /** A regular b-thread that writes the store after an effect, and a live copy for every room entered. */
