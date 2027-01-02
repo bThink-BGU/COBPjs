@@ -337,6 +337,16 @@ now harmless.
 > the end says about the hook remaining and about the order in a step. The rest of
 > the design is unchanged.
 
+> Note (2027-01-02): the event step changes the store and starts live copies, but
+> does not end b-threads. It is `eventSelected(event, snapshot)`. A live copy ends
+> by being interrupted: at the end of the start and of every step, its sync
+> statement gets an interrupt set (`LiveCopyInterrupt`) that contains what the
+> b-thread asked for and the event in whose step the copy's result leaves. BPjs
+> checks it right after the step, on the same thread. A failed `bp.ASSERT` in a
+> function effect is an error of the effect, not a failed assertion: the context
+> is unchanged, a run stops with the error, and verification reports a violation
+> with the trace.
+
 One general extension point, on a new branch of the BPjs repository.
 
 ``java

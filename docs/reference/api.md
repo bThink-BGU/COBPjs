@@ -118,7 +118,7 @@ Changes the context.
 
 * An effect runs once for each selected event that has its name. Events without an effect do not touch the context.
 * One effect is one transaction. If an SQL statement of an SQL effect fails, or a function effect throws an error that it does not catch, the context is unchanged and the run reports an error; verification reports a violation. Inside a function effect, a call that throws leaves the context as it was before the call (a `db.exec` of several statements changes all or nothing), so the function may catch the error and go on: a caught error has no further effect. Only a Java `Error`, or a failure to undo what a call changed, fails the effect although it was caught.
-* A failed `bp.ASSERT` in a function effect is a failed assertion.
+* A failed `bp.ASSERT` in a function effect is an error of the effect, like any other: the context is unchanged, the run reports an error, and verification reports a violation with the trace. An invariant that should be a failed assertion belongs in a b-thread.
 * Effects must be deterministic: no clock, no random numbers, in JS or in SQL.
 * A function effect gets its own copy of the event. Changing the event, or the plain objects and arrays in its data, has no effect outside the function; other values, such as rows and seeds, are not copied. An event that is an instance of a Java subclass of `BEvent` and whose data is a plain JS object or array arrives in a function effect as a plain `BEvent` with the same name and a copy of the data, so the subclass's own members are not available there. Only when the data needs no copy is the subclass instance itself passed; an effect must not change it.
 

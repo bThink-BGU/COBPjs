@@ -15,7 +15,7 @@ static void verify() throws Exception {
 }
 ```
 
-An effect that fails, and a failed `bp.ASSERT` in a function effect, are violations that verification reports.
+An effect that fails is a violation that verification reports, with the trace. This includes a failed `bp.ASSERT` in a function effect, which is an error of the effect; an invariant that should be a failed assertion belongs in a b-thread.
 
 From the command line, use `--verify` (see [Getting started](getting-started.md#run-a-program-from-the-command-line)).
 
