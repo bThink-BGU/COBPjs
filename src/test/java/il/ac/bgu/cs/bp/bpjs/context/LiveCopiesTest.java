@@ -1,22 +1,27 @@
 package il.ac.bgu.cs.bp.bpjs.context;
 
+import il.ac.bgu.cs.bp.bpjs.BPjs;
 import il.ac.bgu.cs.bp.bpjs.analysis.VerificationResult;
 import il.ac.bgu.cs.bp.bpjs.analysis.violations.Violation;
 import il.ac.bgu.cs.bp.bpjs.bprogramio.BProgramIO;
+import il.ac.bgu.cs.bp.bpjs.exceptions.BPjsRuntimeException;
 import il.ac.bgu.cs.bp.bpjs.model.BEvent;
 import il.ac.bgu.cs.bp.bpjs.model.BProgram;
 import il.ac.bgu.cs.bp.bpjs.model.BProgramSyncSnapshot;
 import il.ac.bgu.cs.bp.bpjs.model.BThreadSyncSnapshot;
+import il.ac.bgu.cs.bp.bpjs.model.SyncStatement;
 import il.ac.bgu.cs.bp.bpjs.model.eventselection.EventSelectionResult;
 import il.ac.bgu.cs.bp.bpjs.model.eventselection.SimpleEventSelectionStrategy;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.mozilla.javascript.Context;
 
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -32,6 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class LiveCopiesTest {
@@ -227,6 +233,124 @@ class LiveCopiesTest {
                 bthread("env", LEAVE_R1)));
     }
 
+    // --- ending through the interrupt set
+
+    @Test
+    void aLiveCopyThatSyncsWithBpSyncEndsWithItsContext() {
+        String[] behaviour = {
+                cbt("guard", "Occupied",
+                        "bp.setInterruptHandler(function () { bthread('report', function () {",
+                        "    sync({request: Event('ended')}) }) })",
+                        "bp.sync({waitFor: named('leave')})",
+                        "bp.sync({request: bp.Event('resumed')})"),
+                bthread("env", LEAVE_R1)};
+
+        assertEquals(List.of("leave", "ended"), runWithDal(behaviour));
+        assertVerifies(withDal(behaviour));
+    }
+
+    @Test
+    void aLiveCopyWithItsOwnInterruptIsEndedByItsEventsAndByItsContext() {
+        String[] behaviour = {
+                cbt("guard", "Occupied",
+                        "bp.setInterruptHandler(function () {",
+                        "    const report = 'ended ' + room.id",
+                        "    bthread(report, function () { sync({request: Event(report)}) })",
+                        "})",
+                        "bp.sync({waitFor: Event('never'), interrupt: Event('stop ' + room.id)})"),
+                bthread("env",
+                        "sync({request: Event('stop r1')})",
+                        "sync({waitFor: Event('ended r1')})",
+                        "sync({request: Event('enter', {room: 'r2'})})",
+                        "sync({request: Event('leave', {room: 'r2'})})")};
+
+        assertEquals(List.of("stop r1", "ended r1", "enter", "leave", "ended r2"), runWithDal(behaviour));
+        assertVerifies(withDal(behaviour));
+    }
+
+    @Test
+    void aLiveCopyEndsAlsoInASnapshotThatWasSerializedAndReadBack() throws Exception {
+        BProgram bprog = withDal(
+                cbt("guard", "Occupied", "sync({waitFor: Event('never'), interrupt: Event('stop')})"),
+                bthread("env", LEAVE_R1, "sync({waitFor: Event('never')})"));
+        SerializingRecorder recorder = bprog.setEventSelectionStrategy(new SerializingRecorder(bprog));
+        run(bprog);
+
+        BProgramIO io = new BProgramIO(bprog);
+        BProgramSyncSnapshot read = io.deserialize(recorder.serialized.get(0));
+        BProgramSyncSnapshot readAgain = io.deserialize(recorder.serialized.get(0));
+        assertEquals(read, readAgain);
+        assertEquals(read.hashCode(), readAgain.hashCode());
+        assertTrue(bthreadNames(read).contains("Live copy: guard [r1]"), bthreadNames(read).toString());
+
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            BProgramSyncSnapshot next = read.triggerEvent(requestOf(read), executor, List.of(),
+                    bprog.getStorageModificationStrategy());
+            assertEquals(List.of("env"), bthreadNames(next));
+        } finally {
+            executor.shutdown();
+        }
+    }
+
+    private static List<String> bthreadNames(BProgramSyncSnapshot snapshot) {
+        return snapshot.getBThreadSnapshots().stream()
+                .map(BThreadSyncSnapshot::getName)
+                .sorted()
+                .collect(Collectors.toList());
+    }
+
+    @Test
+    void aStepWhoseEffectThrowsEndsNoLiveCopy() throws Exception {
+        BProgram bprog = withDal(
+                "ctx.effect('boom', function (db) { db.exec('UPDATE room SET occupied = FALSE'); null.x() })",
+                cbt("guard", "Occupied", "sync({waitFor: Event('never')})"),
+                bthread("env", "sync({waitFor: Event('never')})"));
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try (Context ignored = BPjs.enterRhinoContext()) {
+            BProgramSyncSnapshot started = bprog.setup().start(executor, bprog.getStorageModificationStrategy());
+            SyncStatement guard = started.getBThreadSnapshots().stream()
+                    .filter(bt -> bt.getName().equals("Live copy: guard [r1]"))
+                    .findAny().orElseThrow().getSyncStatement();
+            BEvent leave = new BEvent("leave", Map.of("room", "r1"));
+            BEvent boom = new BEvent("boom");
+
+            bprog.getStorageModificationStrategy().eventSelected(leave, started);
+            assertTrue(guard.getInterrupt().contains(leave));
+            assertThrows(BPjsRuntimeException.class,
+                    () -> bprog.getStorageModificationStrategy().eventSelected(boom, started));
+
+            assertFalse(guard.getInterrupt().contains(leave));
+            assertFalse(guard.getInterrupt().contains(boom));
+            BProgramSyncSnapshot next = started.triggerEvent(new BEvent("other"), executor, List.of(),
+                    bprog.getStorageModificationStrategy());
+            assertEquals(List.of("Live copy: guard [r1]", "env"), bthreadNames(next));
+        } finally {
+            executor.shutdown();
+        }
+    }
+
+    @Test
+    void aLiveCopyEndsAlsoAfterAStartThatEndedInAStorageConflict() throws Exception {
+        String writer = "bp.store.put('k', '%s'); sync({waitFor: Event('never')})";
+        BProgram bprog = withDal(
+                cbt("guard", "Occupied", "sync({waitFor: Event('never')})"),
+                bthread("one", String.format(writer, "one")), bthread("two", String.format(writer, "two")));
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            BProgramSyncSnapshot started = bprog.setup().start(executor, bprog.getStorageModificationStrategy());
+            assertFalse(started.isStateValid(), "a conflict was expected");
+
+            BProgramSyncSnapshot next = started.triggerEvent(
+                    new BEvent("leave", Map.of("room", "r1")), executor, List.of(),
+                    bprog.getStorageModificationStrategy());
+
+            assertEquals(List.of("one", "two"), bthreadNames(next));
+        } finally {
+            executor.shutdown();
+        }
+    }
+
     // --- interrupt handlers
 
     @Test
@@ -415,6 +539,20 @@ class LiveCopiesTest {
 
         assertEquals("leave", trace.get(0));
         assertEquals(List.of("child ended", "copy ended", "grandchild ended"), sorted(trace.subList(1, trace.size())));
+        assertVerifies(withDal(behaviour));
+    }
+
+    @Test
+    void forksMadeAfterTheFirstSyncOfALiveCopyEndWithIt() {
+        String[] behaviour = {
+                cbt("light", "Occupied", "sync({waitFor: Event('tick')})", THREE_WAYS),
+                bthread("env", "sync({request: Event('tick')})", LEAVE_R1),
+                NONE_RESUMED};
+
+        List<String> trace = runWithDal(behaviour);
+
+        assertEquals(List.of("tick", "leave"), trace.subList(0, 2));
+        assertEquals(List.of("child ended", "copy ended", "grandchild ended"), sorted(trace.subList(2, trace.size())));
         assertVerifies(withDal(behaviour));
     }
 
